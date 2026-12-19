@@ -1,0 +1,17 @@
+# Build output
+build/
+out/
+
+# Model weights (large, downloaded or exported locally)
+models/
+*.bin
+*.safetensors
+
+# Python
+__pycache__/
+.venv/
+
+# Editors
+.vs/
+.vscode/
+*.user
