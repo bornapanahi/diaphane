@@ -1,0 +1,65 @@
+name: benchmark
+
+# Diaphane vs llama.cpp, same model, same machine. llama.cpp is built here
+# only as an outside yardstick; it is never part of the engine.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - tools/benchmark.py
+      - .github/workflows/benchmark.yml
+
+env:
+  LLAMA_CPP_TAG: b13538
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Build Diaphane
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+      - name: Get llama.cpp
+        run: git clone --depth 1 --branch "$LLAMA_CPP_TAG" https://github.com/ggml-org/llama.cpp
+      - uses: actions/cache@v4
+        with:
+          path: llama.cpp/build
+          key: llama-cpp-${{ env.LLAMA_CPP_TAG }}-${{ runner.os }}
+      - name: Build llama.cpp
+        run: |
+          cmake -S llama.cpp -B llama.cpp/build -DCMAKE_BUILD_TYPE=Release -DLLAMA_CURL=OFF
+          cmake --build llama.cpp/build --target llama-bench -j 4
+      - name: Install Python tools
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -r tools/requirements.txt
+          pip install ./llama.cpp/gguf-py
+      - name: Get the model, in Diaphane's format and as GGUF
+        run: |
+          python tools/setup_model.py
+          python -c "from huggingface_hub import snapshot_download; snapshot_download('nickypro/tinyllama-15M', local_dir='hf15m')"
+          [ -f hf15m/tokenizer.model ] || cp models/tokenizer.model hf15m/
+          python llama.cpp/convert_hf_to_gguf.py hf15m --outtype f32 --outfile s15-f32.gguf
+          python llama.cpp/convert_hf_to_gguf.py hf15m --outtype q8_0 --outfile s15-q8_0.gguf
+      - name: Benchmark
+        run: |
+          echo "CPU: $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2), $(nproc) threads"
+          python tools/benchmark.py --exe build/diaphane \
+            --model models/stories15M.bin --tokenizer models/tokenizer.bin \
+            --llama-bench llama.cpp/build/bin/llama-bench \
+            --gguf-f32 s15-f32.gguf --gguf-q8 s15-q8_0.gguf --out benchmark.md
+          {
+            echo "### stories15M, generation speed (128 tokens, batch 1)"
+            echo "CPU: $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2), $(nproc) threads"
+            echo
+            cat benchmark.md
+          } >> "$GITHUB_STEP_SUMMARY"
+          # Also as a notice, so it shows on the pull request page.
+          python -c "import sys; t=open('benchmark.md').read(); print('::notice title=Benchmark::' + t.replace('%','%25').replace('\n','%0A'))"
