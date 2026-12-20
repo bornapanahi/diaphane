@@ -136,7 +136,8 @@ Matrix forward(const Model& model, const std::vector<int>& tokens) {
     return logits;
 }
 
-std::vector<float> forward_step(const Model& model, KVCache& cache, int token) {
+std::vector<float> forward_step(const Model& model, KVCache& cache, int token,
+                                StepTrace* trace) {
     const Config& c = model.config;
     const int pos = cache.pos;  // where this token goes
     const int hd = c.head_dim();
@@ -155,6 +156,19 @@ std::vector<float> forward_step(const Model& model, KVCache& cache, int token) {
     std::vector<float> xb(c.dim), q(c.dim), att(c.dim), tmp(c.dim);
     std::vector<float> gate(c.hidden_dim), up(c.hidden_dim);
     std::vector<float> scores(pos + 1);
+
+    // Glass box: get the trace ready. Skipped entirely when trace is null.
+    Stopwatch total, part;
+    if (trace) {
+        total.start();
+        trace->pos = pos;
+        trace->token = token;
+        trace->attention.assign(c.n_layers,
+                                std::vector<std::vector<float>>(c.n_heads));
+        trace->attention_ms.assign(c.n_layers, 0.0);
+        trace->ffn_ms.assign(c.n_layers, 0.0);
+        part.start();  // setting up the trace is not model time
+    }
 
     for (int l = 0; l < c.n_layers; l++) {
         const Layer& L = model.layers[l];
@@ -182,6 +196,11 @@ std::vector<float> forward_step(const Model& model, KVCache& cache, int token) {
                 scores[s] = dot * scale;
             }
             softmax(scores.data(), pos + 1);
+            // Glass box: save where this head looked.
+            if (trace) {
+                trace->attention[l][h].assign(scores.begin(),
+                                              scores.begin() + pos + 1);
+            }
             float* oh = att.data() + h * hd;
             for (int i = 0; i < hd; i++) oh[i] = 0.0f;
             for (int s = 0; s <= pos; s++) {
@@ -191,6 +210,7 @@ std::vector<float> forward_step(const Model& model, KVCache& cache, int token) {
         }
         matmul(tmp.data(), att.data(), L.wo.data(), c.dim, c.dim);
         for (int i = 0; i < c.dim; i++) x[i] += tmp[i];  // residual
+        if (trace) trace->attention_ms[l] = part.ms();
 
         // ---- Feed-forward block (SwiGLU) ----
         rmsnorm(xb.data(), x.data(), L.ffn_norm.data(), c.dim, c.rms_eps);
@@ -199,11 +219,16 @@ std::vector<float> forward_step(const Model& model, KVCache& cache, int token) {
         for (int i = 0; i < c.hidden_dim; i++) gate[i] = silu(gate[i]) * up[i];
         matmul(tmp.data(), gate.data(), L.w_down.data(), c.dim, c.hidden_dim);
         for (int i = 0; i < c.dim; i++) x[i] += tmp[i];  // residual
+        if (trace) trace->ffn_ms[l] = part.ms();
     }
 
     rmsnorm(xb.data(), x.data(), model.final_norm.data(), c.dim, c.rms_eps);
     std::vector<float> logits(c.vocab_size);
     matmul(logits.data(), xb.data(), model.lm_head.data(), c.vocab_size, c.dim);
+    if (trace) {
+        trace->output_ms = part.ms();
+        trace->total_ms = total.ms();
+    }
 
     cache.pos++;  // this token is now stored
     return logits;

@@ -30,6 +30,7 @@ add_library(diaphane_core STATIC
   src/tokenizer.cpp
   src/transformer.cpp
   src/sampler.cpp
+  src/glassbox.cpp
 )
 target_include_directories(diaphane_core PUBLIC src)
 diaphane_warnings(diaphane_core)

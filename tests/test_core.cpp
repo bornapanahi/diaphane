@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "glassbox.h"
 #include "kv_cache.h"
 #include "model.h"
 #include "ops.h"
@@ -210,16 +211,16 @@ void test_sampler() {
     check(always_top, "tiny top-p keeps only the top token");
 
     // With top-p 1 and temperature 1, picks follow softmax probabilities.
-    // softmax(1, 3, 2, 0.5) ~ (0.087, 0.644, 0.237, 0.032)
+    // softmax(1, 3, 2, 0.5) ~ (0.085, 0.631, 0.232, 0.052)
     diaphane::Sampler fair(1.0f, 1.0f, 7);
     std::vector<int> counts(4, 0);
     const int n = 20000;
     for (int i = 0; i < n; i++) counts[fair.sample(logits)]++;
-    check(std::fabs(counts[1] / static_cast<float>(n) - 0.644f) < 0.02f &&
-          std::fabs(counts[0] / static_cast<float>(n) - 0.087f) < 0.02f,
+    check(std::fabs(counts[1] / static_cast<float>(n) - 0.631f) < 0.02f &&
+          std::fabs(counts[0] / static_cast<float>(n) - 0.085f) < 0.02f,
           "sampling follows the probabilities");
 
-    // top-p 0.8 keeps tokens 1 and 2 (0.644 + 0.237 >= 0.8), never 0 or 3.
+    // top-p 0.8 keeps tokens 1 and 2 (0.631 + 0.232 >= 0.8), never 0 or 3.
     diaphane::Sampler nucleus(1.0f, 0.8f, 7);
     bool only_nucleus = true;
     for (int i = 0; i < 2000; i++) {
@@ -235,6 +236,67 @@ void test_sampler() {
     check(same, "same seed gives the same picks");
 }
 
+void test_trace() {
+    diaphane::Model m = tiny_model();
+    const diaphane::Config& c = m.config;
+    std::vector<int> tokens = {1, 5, 3, 9, 0, 7};
+    diaphane::KVCache plain(c), traced(c);
+
+    bool same = true, sums_to_one = true, right_shape = true;
+    for (std::size_t t = 0; t < tokens.size(); t++) {
+        diaphane::StepTrace tr;
+        auto a = diaphane::forward_step(m, plain, tokens[t]);         // off
+        auto b = diaphane::forward_step(m, traced, tokens[t], &tr);   // on
+        same &= a == b;  // tracing must not change a single bit
+
+        right_shape &= tr.pos == static_cast<int>(t) && tr.token == tokens[t] &&
+                       static_cast<int>(tr.attention.size()) == c.n_layers &&
+                       static_cast<int>(tr.attention_ms.size()) == c.n_layers;
+        for (const auto& layer : tr.attention) {
+            right_shape &= static_cast<int>(layer.size()) == c.n_heads;
+            for (const auto& head : layer) {
+                right_shape &= head.size() == t + 1;  // positions 0..t
+                float total = 0.0f;
+                for (float w : head) total += w;
+                sums_to_one &= close(total, 1.0f);
+            }
+        }
+        auto avg = diaphane::mean_attention(tr, c.n_layers - 1);
+        float total = 0.0f;
+        for (float w : avg) total += w;
+        sums_to_one &= close(total, 1.0f);
+    }
+    check(same, "tracing does not change the logits");
+    check(right_shape, "trace has one row per layer, head and position");
+    check(sums_to_one, "attention weights add up to 1");
+
+    // The very first token can only look at itself: weight exactly 1.
+    diaphane::KVCache fresh(c);
+    diaphane::StepTrace first;
+    diaphane::forward_step(m, fresh, 3, &first);
+    check(close(first.attention[0][0][0], 1.0f), "first token looks at itself");
+}
+
+void test_top_guesses() {
+    // e^1, e^3, e^2, e^0.5 = 2.718, 20.09, 7.389, 1.649 (sum 31.85),
+    // so the chances are 0.085, 0.631, 0.232, 0.052.
+    auto top = diaphane::top_guesses({1.0f, 3.0f, 2.0f, 0.5f}, 2);
+    check(top.size() == 2 && top[0].id == 1 && top[1].id == 2,
+          "top guesses are in order");
+    check(close(top[0].prob, 0.631f, 1e-3f), "top guess probability");
+    check(diaphane::top_guesses({1.0f, 2.0f}, 10).size() == 2,
+          "top guesses never asks for more than exist");
+
+    // 6 layers, 6 kv heads of 48 = kv_dim 288, 10 tokens:
+    // 2 (key + value) * 6 * 10 * 288 * 4 bytes = 138240.
+    diaphane::Config c;
+    c.dim = 288;
+    c.n_layers = 6;
+    c.n_heads = 6;
+    c.n_kv_heads = 6;
+    check(diaphane::kv_cache_bytes(c, 10) == 138240, "kv cache size in bytes");
+}
+
 }  // namespace
 
 int main() {
@@ -246,6 +308,8 @@ int main() {
     test_tokenizer();
     test_kv_cache_matches_full_forward();
     test_sampler();
+    test_trace();
+    test_top_guesses();
     if (failures == 0) std::cout << "all checks passed\n";
     return failures == 0 ? 0 : 1;
 }
