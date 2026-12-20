@@ -61,9 +61,11 @@ struct Model {
     std::vector<Layer> layers;
     std::vector<float> final_norm;       // [dim]
     Linear lm_head;                      // [vocab_size, dim]
+    bool shared_head = false;  // lm_head started as a copy of the embedding
 };
 
-// Read a .bin file written by tools/export_model.py.
+// Read a model file: version 1 (float32, written by tools/export_model.py)
+// or version 2 (int8, written by save_model_int8).
 // Throws std::runtime_error with a readable message if anything is wrong.
 Model load_model(const std::string& path);
 
@@ -71,6 +73,11 @@ Model load_model(const std::string& path);
 // norms and the embedding table stay float: they are small, and the
 // embedding is only looked up, never multiplied.
 void quantize_model(Model& model);
+
+// Write the model as a version 2 file: every matrix (and the embedding
+// table) as int8. About 4x smaller, so the browser demo downloads faster.
+// The model must already be quantized (quantize_model).
+void save_model_int8(const Model& model, const std::string& path);
 
 // How many bytes the weights take in memory right now.
 std::size_t weight_bytes(const Model& model);

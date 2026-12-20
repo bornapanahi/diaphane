@@ -1,8 +1,8 @@
-// model.cpp: read the model file written by tools/export_model.py.
+// model.cpp: read and write model files.
 //
 // File layout (all numbers little-endian):
 //   4 bytes   magic "DIAP"
-//   int32     format version (1)
+//   int32     format version: 1 = float32, 2 = int8
 //   int32 x7  dim, hidden_dim, n_layers, n_heads, n_kv_heads,
 //             vocab_size, max_seq_len
 //   float x2  rms_eps, rope_theta
@@ -12,6 +12,11 @@
 //     for each layer: attn_norm, wq, wk, wv, wo, ffn_norm, w_gate, w_up, w_down
 //     final_norm
 //     lm_head (only if shared_head == 0)
+//
+// Version 2 has the same order, but every matrix (token_embedding, wq ...
+// w_down, lm_head) is stored as int8: first its int8 numbers
+// (rows * cols bytes), then its scales (rows * cols / 32 floats). The norms
+// stay float32.
 
 #include "model.h"
 
@@ -42,6 +47,48 @@ std::vector<float> read_floats(std::ifstream& in, std::size_t count) {
     return data;
 }
 
+// Read an int8 matrix (version 2 files).
+QMatrix read_qmatrix(std::ifstream& in, int rows, int cols) {
+    QMatrix q;
+    q.rows = rows;
+    q.cols = cols;
+    q.q.resize(static_cast<std::size_t>(rows) * cols);
+    in.read(reinterpret_cast<char*>(q.q.data()),
+            static_cast<std::streamsize>(q.q.size()));
+    if (!in) throw std::runtime_error("model file ended too early");
+    q.scale = read_floats(in, q.q.size() / kGroupSize);
+    return q;
+}
+
+// Read one weight matrix, float32 (version 1) or int8 (version 2).
+Linear read_linear(std::ifstream& in, int rows, int cols, int version) {
+    if (version == 1) {
+        return Linear(read_floats(in, static_cast<std::size_t>(rows) * cols),
+                      rows, cols);
+    }
+    Linear L;
+    L.rows = rows;
+    L.cols = cols;
+    L.q = read_qmatrix(in, rows, cols);
+    return L;
+}
+
+template <typename T>
+void write_value(std::ofstream& out, T value) {
+    out.write(reinterpret_cast<const char*>(&value), sizeof(T));
+}
+
+void write_floats(std::ofstream& out, const std::vector<float>& v) {
+    out.write(reinterpret_cast<const char*>(v.data()),
+              static_cast<std::streamsize>(v.size() * sizeof(float)));
+}
+
+void write_qmatrix(std::ofstream& out, const QMatrix& q) {
+    out.write(reinterpret_cast<const char*>(q.q.data()),
+              static_cast<std::streamsize>(q.q.size()));
+    write_floats(out, q.scale);
+}
+
 }  // namespace
 
 Model load_model(const std::string& path) {
@@ -55,7 +102,7 @@ Model load_model(const std::string& path) {
         throw std::runtime_error("not a Diaphane model file: " + path);
     }
     int version = read_value<std::int32_t>(in);
-    if (version != 1) {
+    if (version != 1 && version != 2) {
         throw std::runtime_error("unsupported model file version");
     }
 
@@ -74,28 +121,41 @@ Model load_model(const std::string& path) {
 
     // std::size_t is a big unsigned integer, so these sizes can't overflow.
     std::size_t dim = c.dim;
-    std::size_t hidden = c.hidden_dim;
-    std::size_t kv_dim = c.kv_dim();
     std::size_t vocab = c.vocab_size;
 
-    m.token_embedding = read_floats(in, vocab * dim);
+    QMatrix embedding_q;  // version 2 only
+    if (version == 1) {
+        m.token_embedding = read_floats(in, vocab * dim);
+    } else {
+        // Stored as int8 to keep the file small, but turned back into
+        // floats here: a lookup table is cheap to keep as floats.
+        embedding_q = read_qmatrix(in, c.vocab_size, c.dim);
+        m.token_embedding = dequantize(embedding_q);
+    }
     m.layers.resize(c.n_layers);
-    int d = c.dim, h = c.hidden_dim, kv = c.kv_dim();
+    int d = c.dim, h = c.hidden_dim, kv = c.kv_dim(), v = version;
     for (Layer& l : m.layers) {
         l.attn_norm = read_floats(in, dim);
-        l.wq = Linear(read_floats(in, dim * dim), d, d);
-        l.wk = Linear(read_floats(in, kv_dim * dim), kv, d);
-        l.wv = Linear(read_floats(in, kv_dim * dim), kv, d);
-        l.wo = Linear(read_floats(in, dim * dim), d, d);
+        l.wq = read_linear(in, d, d, v);
+        l.wk = read_linear(in, kv, d, v);
+        l.wv = read_linear(in, kv, d, v);
+        l.wo = read_linear(in, d, d, v);
         l.ffn_norm = read_floats(in, dim);
-        l.w_gate = Linear(read_floats(in, hidden * dim), h, d);
-        l.w_up = Linear(read_floats(in, hidden * dim), h, d);
-        l.w_down = Linear(read_floats(in, dim * hidden), d, h);
+        l.w_gate = read_linear(in, h, d, v);
+        l.w_up = read_linear(in, h, d, v);
+        l.w_down = read_linear(in, d, h, v);
     }
     m.final_norm = read_floats(in, dim);
-    m.lm_head = Linear(shared_head ? m.token_embedding
-                                   : read_floats(in, vocab * dim),
-                       c.vocab_size, d);
+    m.shared_head = shared_head;
+    if (!shared_head) {
+        m.lm_head = read_linear(in, c.vocab_size, d, v);
+    } else if (version == 1) {
+        m.lm_head = Linear(m.token_embedding, c.vocab_size, d);
+    } else {
+        m.lm_head.rows = c.vocab_size;
+        m.lm_head.cols = d;
+        m.lm_head.q = std::move(embedding_q);
+    }
     return m;
 }
 
@@ -127,6 +187,42 @@ void quantize_model(Model& model) {
         }
     }
     quantize_linear(model.lm_head);
+}
+
+void save_model_int8(const Model& model, const std::string& path) {
+    const Config& c = model.config;
+    std::ofstream out(path, std::ios::binary);
+    if (!out) throw std::runtime_error("cannot write " + path);
+    out.write("DIAP", 4);
+    write_value<std::int32_t>(out, 2);
+    for (int v : {c.dim, c.hidden_dim, c.n_layers, c.n_heads, c.n_kv_heads,
+                  c.vocab_size, c.max_seq_len}) {
+        write_value<std::int32_t>(out, v);
+    }
+    write_value<float>(out, c.rms_eps);
+    write_value<float>(out, c.rope_theta);
+    write_value<std::int32_t>(out, model.shared_head ? 1 : 0);
+
+    // With a shared head, the lm_head IS the quantized embedding table.
+    write_qmatrix(out, model.shared_head
+                           ? model.lm_head.q
+                           : quantize_matrix(model.token_embedding,
+                                             c.vocab_size, c.dim));
+    for (const Layer& l : model.layers) {
+        write_floats(out, l.attn_norm);
+        for (const Linear* L : {&l.wq, &l.wk, &l.wv, &l.wo}) {
+            if (!L->is_int8()) throw std::runtime_error("quantize the model first");
+            write_qmatrix(out, L->q);
+        }
+        write_floats(out, l.ffn_norm);
+        for (const Linear* L : {&l.w_gate, &l.w_up, &l.w_down}) {
+            if (!L->is_int8()) throw std::runtime_error("quantize the model first");
+            write_qmatrix(out, L->q);
+        }
+    }
+    write_floats(out, model.final_norm);
+    if (!model.shared_head) write_qmatrix(out, model.lm_head.q);
+    if (!out) throw std::runtime_error("error while writing " + path);
 }
 
 std::size_t weight_bytes(const Model& model) {

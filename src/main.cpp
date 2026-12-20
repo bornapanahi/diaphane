@@ -46,6 +46,7 @@ void print_usage() {
         "  --int8        store the weights as int8: 4x smaller, faster\n"
         "  --threads N   CPU threads to use (default: one per core)\n"
         "  --ignore-eos  always make -n tokens (for benchmarks)\n"
+        "  --save-int8 FILE  write the model as a small int8 file and exit\n"
         "glass box (see inside while it runs):\n"
         "  --glass       for every new token, show the top guesses, where it\n"
         "                looked, the KV cache and the time; then a heatmap\n"
@@ -228,7 +229,7 @@ void run_chat(Engine& e, int steps) {
 }  // namespace
 
 int main(int argc, char* argv[]) {
-    std::string model_path, tokenizer_path, dump_path, trace_path;
+    std::string model_path, tokenizer_path, dump_path, trace_path, save_path;
     std::string prompt = "Once upon a time";
     int steps = 256;
     float temperature = 0.8f;
@@ -269,6 +270,8 @@ int main(int argc, char* argv[]) {
             chat = true;
         } else if (arg == "--threads" && has_value) {
             threads = std::atoi(argv[++i]);
+        } else if (arg == "--save-int8" && has_value) {
+            save_path = argv[++i];
         } else if (arg == "--ignore-eos") {
             ignore_eos = true;
         } else if (arg == "--int8") {
@@ -303,7 +306,12 @@ int main(int argc, char* argv[]) {
 
     try {
         diaphane::Model model = diaphane::load_model(model_path);
-        if (int8) diaphane::quantize_model(model);
+        if (int8 || !save_path.empty()) diaphane::quantize_model(model);
+        if (!save_path.empty()) {
+            diaphane::save_model_int8(model, save_path);
+            std::cout << "wrote " << save_path << "\n";
+            return 0;
+        }
         diaphane::set_thread_count(threads);
         std::cerr << "[weights: " << (int8 ? "int8" : "float32") << ", "
                   << diaphane::weight_bytes(model) / 1e6 << " MB | threads: "
