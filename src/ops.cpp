@@ -18,6 +18,18 @@ void matmul(float* out, const float* x, const float* W, int rows, int cols) {
     }
 }
 
+void matmul(float* out, const float* x, const Linear& W) {
+    if (!W.is_int8()) {
+        matmul(out, x, W.w.data(), W.rows, W.cols);
+        return;
+    }
+    // thread_local: each thread keeps its own scratch vector, reused on
+    // every call, so we don't allocate memory again and again.
+    thread_local QVector xq;
+    quantize(xq, x, W.cols);
+    matmul_q8(out, xq, W.q);
+}
+
 void rmsnorm(float* out, const float* x, const float* weight, int size,
              float eps) {
     // Mean of the squares.

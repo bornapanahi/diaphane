@@ -42,6 +42,7 @@ void print_usage() {
         "  --seed S      random seed, same seed = same text (default: time)\n"
         "  --chat        chat in the terminal instead of one prompt\n"
         "  --no-cache    recompute every token each step (slow; for checks)\n"
+        "  --int8        store the weights as int8: 4x smaller, faster\n"
         "glass box (see inside while it runs):\n"
         "  --glass       for every new token, show the top guesses, where it\n"
         "                looked, the KV cache and the time; then a heatmap\n"
@@ -231,6 +232,7 @@ int main(int argc, char* argv[]) {
         std::chrono::system_clock::now().time_since_epoch().count());
     bool chat = false;
     bool use_cache = true;
+    bool int8 = false;
     bool glass = false;
     int layer = 0;  // 1-based on the command line, 0 = the last layer
     int top_k = 5;
@@ -240,7 +242,7 @@ int main(int argc, char* argv[]) {
         std::string arg = argv[i];
         bool has_value = i + 1 < argc;
         if (arg == "--version") {
-            std::cout << "diaphane 0.3.0\n";
+            std::cout << "diaphane 0.4.0\n";
             return 0;
         } else if (arg == "-m" && has_value) {
             model_path = argv[++i];
@@ -258,6 +260,8 @@ int main(int argc, char* argv[]) {
             seed = static_cast<std::uint32_t>(std::strtoul(argv[++i], nullptr, 10));
         } else if (arg == "--chat") {
             chat = true;
+        } else if (arg == "--int8") {
+            int8 = true;
         } else if (arg == "--no-cache") {
             use_cache = false;
         } else if (arg == "--glass") {
@@ -288,6 +292,9 @@ int main(int argc, char* argv[]) {
 
     try {
         diaphane::Model model = diaphane::load_model(model_path);
+        if (int8) diaphane::quantize_model(model);
+        std::cerr << "[weights: " << (int8 ? "int8" : "float32") << ", "
+                  << diaphane::weight_bytes(model) / 1e6 << " MB]\n";
         diaphane::Tokenizer tok(tokenizer_path);
         diaphane::KVCache cache(model.config);
         diaphane::Sampler sampler(temperature, top_p, seed);
