@@ -1,0 +1,72 @@
+name: pages
+
+# Builds the browser demo and puts it on GitHub Pages:
+#   1. compile the engine to WebAssembly with Emscripten
+#   2. download stories15M and save it as a small int8 file
+#   3. publish web/ + those files
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mymindstorm/setup-emsdk@v14
+      - name: Build the engine for the browser (WebAssembly)
+        run: |
+          emcmake cmake -S . -B build-web -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-web --target diaphane_web
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install Python tools
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -r tools/requirements.txt
+      - name: Get the model and save it as int8
+        run: |
+          python tools/setup_model.py
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --target diaphane
+          build/diaphane -m models/stories15M.bin -t models/tokenizer.bin --save-int8 models/stories15M-int8.bin
+      - name: Put the site together
+        run: |
+          mkdir -p site/models
+          cp web/index.html web/style.css web/app.js web/worker.js site/
+          cp build-web/diaphane_web.js build-web/diaphane_web.wasm site/
+          cp models/stories15M-int8.bin models/tokenizer.bin site/models/
+          ls -l site site/models
+      - name: Check the page in a real browser
+        run: |
+          cd site && python -m http.server 8765 &
+          sleep 1
+          npm install --no-save playwright@1 >/dev/null
+          npx playwright install --with-deps chromium >/dev/null
+          node tools/check_web.js http://localhost:8765/
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

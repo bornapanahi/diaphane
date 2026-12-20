@@ -93,6 +93,11 @@ jobs:
         run: >
           python tools/check_int8.py --exe build/diaphane
           --model models/stories15M.bin --tokenizer models/tokenizer.bin
+      - name: The small int8 file (--save-int8) also matches float32
+        run: |
+          build/diaphane -m models/stories15M.bin -t models/tokenizer.bin --save-int8 models/stories15M-int8.bin
+          ls -l models/*.bin
+          python tools/check_int8.py --exe build/diaphane --model models/stories15M.bin --tokenizer models/tokenizer.bin --int8-model models/stories15M-int8.bin
       - name: Threads do not change the text
         run: |
           M="-m models/stories15M.bin -t models/tokenizer.bin --temp 0 -n 200"

@@ -45,6 +45,8 @@ def main():
     p.add_argument("--exe", required=True)
     p.add_argument("--model", required=True)
     p.add_argument("--tokenizer", required=True)
+    p.add_argument("--int8-model", help="an int8 file (from --save-int8) to "
+                   "compare instead of --int8")
     p.add_argument("--min-agree", type=float, default=0.9)
     a = p.parse_args()
 
@@ -52,7 +54,10 @@ def main():
     worst = 0.0
     for prompt in PROMPTS:
         f32 = dump(a.exe, a.model, a.tokenizer, prompt, [])
-        i8 = dump(a.exe, a.model, a.tokenizer, prompt, ["--int8"])
+        if a.int8_model:
+            i8 = dump(a.exe, a.int8_model, a.tokenizer, prompt, [])
+        else:
+            i8 = dump(a.exe, a.model, a.tokenizer, prompt, ["--int8"])
         same += int((f32.argmax(1) == i8.argmax(1)).sum())
         total += f32.shape[0]
         worst = max(worst, float(np.abs(f32 - i8).max()))

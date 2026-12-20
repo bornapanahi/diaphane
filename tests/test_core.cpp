@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <exception>
 #include <fstream>
 #include <iostream>
@@ -349,6 +350,17 @@ void test_int8() {
         if (ia == ib) same++;
     }
     check(same >= 5, "int8 model picks the same top token as float");
+
+    // Save as an int8 file and load it back: the matrices are unchanged.
+    std::string path = "test_int8_model.bin";
+    diaphane::save_model_int8(mq, path);
+    diaphane::Model back_m = diaphane::load_model(path);
+    std::remove(path.c_str());
+    check(back_m.layers[1].w_down.q.q == mq.layers[1].w_down.q.q &&
+              back_m.layers[1].w_down.q.scale == mq.layers[1].w_down.q.scale &&
+              back_m.lm_head.q.q == mq.lm_head.q.q,
+          "int8 file keeps every matrix exactly");
+    check(back_m.final_norm == mq.final_norm, "int8 file keeps the norms");
 }
 
 void test_threads() {

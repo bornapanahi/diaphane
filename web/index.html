@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Diaphane: an LLM inference engine you can see through</title>
+  <meta name="description" content="A from-scratch C++ LLM inference engine running in your browser with WebAssembly. Watch attention, next-token probabilities, the KV cache and timings while it writes.">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <h1>Diaphane</h1>
+      <p>An LLM inference engine you can see through. Written from scratch in C++, running in your browser.</p>
+    </div>
+    <a class="gh" href="https://github.com/bornapanahi/diaphane">Source on GitHub</a>
+  </header>
+
+  <section id="loading" class="panel">
+    <p id="load-text">Loading the model (17 MB)…</p>
+    <div class="bar"><div id="load-bar"></div></div>
+  </section>
+
+  <section id="controls" class="panel" hidden>
+    <label for="prompt">Prompt</label>
+    <textarea id="prompt" rows="2">Once upon a time, there was a little girl named Lily. She</textarea>
+    <div class="row">
+      <label>Temperature <input id="temp" type="range" min="0" max="1.5" step="0.05" value="0.8"> <output id="temp-out">0.8</output></label>
+      <label>Top-p <input id="topp" type="range" min="0.1" max="1" step="0.05" value="0.9"> <output id="topp-out">0.9</output></label>
+      <label>Max tokens <input id="maxn" type="number" min="1" max="250" value="120"></label>
+      <label>Slow motion <input id="slow" type="checkbox"></label>
+    </div>
+    <div class="row">
+      <button id="go">Generate</button>
+      <button id="stop" disabled>Stop</button>
+      <span id="stats" class="muted"></span>
+    </div>
+  </section>
+
+  <main id="main" hidden>
+    <section class="panel">
+      <h2>Text <span class="muted">click any word to look inside at that moment</span></h2>
+      <div id="text"></div>
+      <p class="legend">Underline color = how sure the model was of that token.
+        When a token is selected, the shading on earlier tokens shows where it looked (attention).</p>
+    </section>
+
+    <div class="grid">
+      <section class="panel">
+        <h2>Top guesses <span id="guess-for" class="muted"></span></h2>
+        <div id="guesses"></div>
+      </section>
+
+      <section class="panel">
+        <h2>Attention heads <span class="muted">every layer × head, click one</span></h2>
+        <canvas id="heads"></canvas>
+        <p id="head-label" class="muted"></p>
+      </section>
+
+      <section class="panel wide">
+        <h2>Attention map <span id="map-label" class="muted"></span></h2>
+        <div class="scroll"><canvas id="map"></canvas></div>
+        <p class="legend">Row = the token being written. Column = an earlier token. Bright = looked at it a lot.</p>
+      </section>
+
+      <section class="panel">
+        <h2>Time per step <span id="time-total" class="muted"></span></h2>
+        <canvas id="timing"></canvas>
+        <p class="legend"><span class="sw att"></span>attention <span class="sw ffn"></span>feed-forward <span class="sw out"></span>output layer</p>
+      </section>
+
+      <section class="panel">
+        <h2>KV cache <span id="kv-now" class="muted"></span></h2>
+        <canvas id="kv"></canvas>
+        <p class="legend">Memory for the keys and values of every token so far. It grows by the same amount each step.</p>
+      </section>
+    </div>
+  </main>
+
+  <footer class="muted">
+    Model: stories15M (TinyStories, MIT license), stored as int8. Engine: Diaphane, C++17 standard library only, compiled to WebAssembly.
+  </footer>
+  <script src="app.js"></script>
+</body>
+</html>

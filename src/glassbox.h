@@ -68,6 +68,10 @@ void print_summary(std::ostream& out, const std::vector<StepRecord>& records);
 
 // --- JSON export ----------------------------------------------------------
 
+// Write one record as one JSON object (one entry of "steps").
+void write_step_json(std::ostream& out, const Tokenizer& tok,
+                     const StepRecord& r);
+
 // Write every record as JSON. Format described in docs/TRACE-FORMAT.md.
 void write_json(std::ostream& out, const Tokenizer& tok, const Config& c,
                 const std::vector<StepRecord>& records);

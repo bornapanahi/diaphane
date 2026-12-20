@@ -47,15 +47,34 @@ add_library(diaphane_core STATIC
   src/threads.cpp
 )
 target_include_directories(diaphane_core PUBLIC src)
-# std::thread needs the system's thread library on Linux.
-find_package(Threads REQUIRED)
-target_link_libraries(diaphane_core PUBLIC Threads::Threads)
+# std::thread needs the system's thread library on Linux. (The web build
+# runs on one thread, so it skips this.)
+if(NOT EMSCRIPTEN)
+  find_package(Threads REQUIRED)
+  target_link_libraries(diaphane_core PUBLIC Threads::Threads)
+endif()
 diaphane_warnings(diaphane_core)
 
 # The command-line program.
 add_executable(diaphane src/main.cpp)
 target_link_libraries(diaphane PRIVATE diaphane_core)
 diaphane_warnings(diaphane)
+
+# The browser demo: the same engine compiled to WebAssembly with
+# Emscripten (emcmake cmake ...). See web/README.md.
+if(EMSCRIPTEN)
+  # SIMD: the browser does 4 float (or 16 int8) operations at once.
+  target_compile_options(diaphane_core PRIVATE -msimd128)
+  add_executable(diaphane_web src/web_api.cpp)
+  target_link_libraries(diaphane_web PRIVATE diaphane_core)
+  diaphane_warnings(diaphane_web)
+  target_link_options(diaphane_web PRIVATE
+    -sMODULARIZE=1 -sEXPORT_NAME=createDiaphane -sENVIRONMENT=worker
+    -sALLOW_MEMORY_GROWTH=1 -sFORCE_FILESYSTEM=1
+    "-sEXPORTED_FUNCTIONS=['_dp_load','_dp_info','_dp_start','_dp_next']"
+    "-sEXPORTED_RUNTIME_METHODS=['ccall','FS']")
+  return()  # no command-line program or tests on the web
+endif()
 
 # Tests: run them with `ctest`.
 enable_testing()
