@@ -12,10 +12,16 @@ void matmul(float* out, const float* x, const float* W, int rows, int cols) {
     for (int r = 0; r < rows; r++) {
         // Row r of W starts at W + r * cols.
         const float* row = W + static_cast<std::size_t>(r) * cols;
-        float sum = 0.0f;
-        for (int c = 0; c < cols; c++) {
-            sum += row[c] * x[c];
+        // Speed trick: keep 8 separate sums instead of 1. The CPU can then
+        // do 8 multiply-adds at once (SIMD), because no sum has to wait for
+        // the one before it. At the end the 8 sums are added together.
+        float s[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+        int c = 0;
+        for (; c + 8 <= cols; c += 8) {
+            for (int j = 0; j < 8; j++) s[j] += row[c + j] * x[c + j];
         }
+        float sum = ((s[0] + s[1]) + (s[2] + s[3])) + ((s[4] + s[5]) + (s[6] + s[7]));
+        for (; c < cols; c++) sum += row[c] * x[c];  // leftovers
         out[r] = sum;
     }
 }
