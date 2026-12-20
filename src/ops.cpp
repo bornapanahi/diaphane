@@ -1,0 +1,77 @@
+// ops.cpp: the math from ops.h, written as plain loops.
+
+#include "ops.h"
+
+#include <cmath>  // std::sqrt, std::exp, std::cos, std::sin, std::pow
+
+namespace diaphane {
+
+void matmul(float* out, const float* x, const float* W, int rows, int cols) {
+    for (int r = 0; r < rows; r++) {
+        // Row r of W starts at W + r * cols.
+        const float* row = W + static_cast<std::size_t>(r) * cols;
+        float sum = 0.0f;
+        for (int c = 0; c < cols; c++) {
+            sum += row[c] * x[c];
+        }
+        out[r] = sum;
+    }
+}
+
+void rmsnorm(float* out, const float* x, const float* weight, int size,
+             float eps) {
+    // Mean of the squares.
+    float ss = 0.0f;
+    for (int i = 0; i < size; i++) {
+        ss += x[i] * x[i];
+    }
+    ss /= static_cast<float>(size);
+    // 1 / sqrt(mean + eps). eps avoids dividing by zero.
+    float scale = 1.0f / std::sqrt(ss + eps);
+    for (int i = 0; i < size; i++) {
+        out[i] = weight[i] * (x[i] * scale);
+    }
+}
+
+void softmax(float* x, int size) {
+    // Subtract the largest value first. The answer is the same, but
+    // exp() of a big number would overflow.
+    float max_val = x[0];
+    for (int i = 1; i < size; i++) {
+        if (x[i] > max_val) max_val = x[i];
+    }
+    float sum = 0.0f;
+    for (int i = 0; i < size; i++) {
+        x[i] = std::exp(x[i] - max_val);
+        sum += x[i];
+    }
+    for (int i = 0; i < size; i++) {
+        x[i] /= sum;
+    }
+}
+
+float silu(float x) {
+    return x / (1.0f + std::exp(-x));
+}
+
+void rope(float* vec, int n_heads, int head_dim, int pos, float theta) {
+    // Each head is rotated the same way. Inside a head, number i is paired
+    // with number i + half (this is the Hugging Face Llama layout).
+    int half = head_dim / 2;
+    for (int h = 0; h < n_heads; h++) {
+        float* v = vec + h * head_dim;
+        for (int i = 0; i < half; i++) {
+            // Early pairs spin fast, later pairs spin slowly.
+            float freq = 1.0f / std::pow(theta, (2.0f * i) / head_dim);
+            float angle = pos * freq;
+            float c = std::cos(angle);
+            float s = std::sin(angle);
+            float a = v[i];
+            float b = v[i + half];
+            v[i] = a * c - b * s;
+            v[i + half] = a * s + b * c;
+        }
+    }
+}
+
+}  // namespace diaphane
