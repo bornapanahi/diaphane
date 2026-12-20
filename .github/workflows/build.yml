@@ -77,12 +77,17 @@ jobs:
           build/diaphane -m models/stories15M.bin -t models/tokenizer.bin
           -p "Lily and Ben went to the park. Lily" -n 12 --temp 0 --glass
           | tee glass.txt
-      # Show the glass view on the pull request page too (as a notice).
-      - name: Glass box view as a PR notice
-        run: >
-          python -c "t=open('glass.txt', encoding='utf-8').read();
-          print('::notice title=Glass box view::' + t.replace('%', '%25')
-          .replace('\r', '%0D').replace('\n', '%0A'))"
+      # Show the glass view on the pull request page too. A notice holds
+      # about 4 KB, so the cards and the heatmap get one each.
+      - name: Glass box view as PR notices
+        shell: python
+        run: |
+          text = open("glass.txt", encoding="utf-8").read()
+          cut = text.index("Attention heatmap")
+          for title, part in [("Glass box cards", text[:cut][:4000]),
+                              ("Glass box heatmap", text[cut:][:4000])]:
+              part = part.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+              print(f"::notice title={title}::{part}")
       - uses: actions/upload-artifact@v4
         with:
           name: glass-box
