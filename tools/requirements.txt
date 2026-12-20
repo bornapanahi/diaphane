@@ -1,0 +1,7 @@
+# Python is only used to export weights and to check results.
+# The engine itself is plain C++ and needs none of this.
+numpy
+torch
+transformers
+safetensors
+sentencepiece

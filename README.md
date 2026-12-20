@@ -9,7 +9,9 @@ growing, and how long each step takes.
 
 *Diaphane* means "transparent", from the Greek for "shows through".
 
-> **Status:** Phase 0 (setup). The engine does not run a model yet.
+> **Status:** Phase 1 done. Diaphane runs a 15M-parameter story model on the
+> CPU, and every output score matches the Hugging Face reference to within
+> 0.00006. It is still slow (no KV cache yet, that is Phase 2).
 
 <!-- Screenshot of the see-through view goes here (Phase 3). -->
 <!-- Live browser demo link goes here (Phase 4). -->
@@ -17,9 +19,15 @@ growing, and how long each step takes.
 ## Quick start
 
 ```
-git clone https://github.com/bornapanahi/diaphane
-cmake -S diaphane -B diaphane/build
-cmake --build diaphane/build --config Release
+git clone https://github.com/bornapanahi/diaphane && cd diaphane
+cmake -S . -B build && cmake --build build --config Release
+pip install -r tools/requirements.txt && python tools/setup_model.py
+```
+
+Then run it (on Windows the program is `build\Release\diaphane.exe`):
+
+```
+build/diaphane -m models/stories15M.bin -t models/tokenizer.bin -p "Once upon a time"
 ```
 
 New to C++ on Windows? See [docs/SETUP-WINDOWS.md](docs/SETUP-WINDOWS.md).
@@ -34,7 +42,30 @@ New to C++ on Windows? See [docs/SETUP-WINDOWS.md](docs/SETUP-WINDOWS.md).
                                      (heatmaps, top guesses, cache, timings)
 ```
 
-More detail arrives with each phase.
+Each layer adds two things to every token's vector:
+
+1. **Attention**: the token looks back at earlier tokens and borrows from the
+   ones that matter. RoPE rotates queries and keys so position is known.
+2. **Feed-forward (SwiGLU)**: the token "thinks" on its own.
+
+Both start with RMSNorm, and almost all the work is matrix multiplication.
+
+| File | What it does |
+|------|--------------|
+| `src/ops.cpp` | matmul, RMSNorm, softmax, SiLU, RoPE |
+| `src/model.cpp` | loads the weights file |
+| `src/tokenizer.cpp` | text to token ids and back (BPE) |
+| `src/transformer.cpp` | the forward pass: attention + feed-forward |
+| `src/main.cpp` | command line and greedy generation |
+| `tools/*.py` | export weights, check against Hugging Face |
+
+Written from scratch in C++17 with only the standard library. Python is used
+only to export weights and to check results.
+
+### Correctness check
+
+`tools/check_logits.py` runs the same tokens through Diaphane and the Hugging
+Face model and compares every logit. CI runs it on every pull request.
 
 ## Benchmarks
 
@@ -43,7 +74,7 @@ Coming in Phase 4 (int8, multithreading, comparison with llama.cpp).
 ## Roadmap
 
 - [x] **Phase 0:** toolchain, CMake build, repo skeleton
-- [ ] **Phase 1:** CPU engine: weight export, tokenizer, forward pass, generation (logits match the reference)
+- [x] **Phase 1:** CPU engine: weight export, tokenizer, forward pass, generation (logits match the reference)
 - [ ] **Phase 2:** sampling (temperature, top-p), KV cache, command-line chat
 - [ ] **Phase 3:** glass box: trace hooks, attention / probability / timing views
 - [ ] **Phase 4:** speed and demo: int8, threads, benchmarks, WebAssembly browser demo
@@ -51,8 +82,12 @@ Coming in Phase 4 (int8, multithreading, comparison with llama.cpp).
 
 ## Credits
 
-Model credits will be listed here once models are added. Only permissively
-licensed models are used.
+- **stories15M** by Andrej Karpathy, trained on TinyStories
+  ([llama2.c](https://github.com/karpathy/llama2.c), MIT license). Diaphane
+  loads the Hugging Face copy
+  [nickypro/tinyllama-15M](https://huggingface.co/nickypro/tinyllama-15M).
+- **Tokenizer**: the 32,000-token SentencePiece tokenizer shipped with llama2.c.
+- **TinyStories** dataset by Ronen Eldan and Yuanzhi Li.
 
 ## License
 
