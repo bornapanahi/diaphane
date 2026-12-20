@@ -19,3 +19,29 @@ jobs:
         run: cmake --build build --config Release
       - name: Test
         run: ctest --test-dir build -C Release --output-on-failure
+
+  # The Phase 1 check: our logits must match the Hugging Face reference.
+  reference-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install Python tools
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -r tools/requirements.txt
+      - name: Build
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+      - name: Download and export the model
+        run: python tools/setup_model.py
+      - name: Compare logits with Hugging Face
+        run: >
+          python tools/check_logits.py --exe build/diaphane
+          --model models/stories15M.bin --tokenizer models/tokenizer.bin
+          --hf nickypro/tinyllama-15M --sp models/tokenizer.model
+      - name: Generate a short story
+        run: build/diaphane -m models/stories15M.bin -t models/tokenizer.bin -n 60
