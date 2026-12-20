@@ -14,6 +14,18 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 
+# Optional: let the compiler use every instruction THIS computer's CPU has
+# (AVX2, AVX-512, ...). Faster, but the program may not run on an older
+# CPU. Off by default. Turn on with: cmake -DDIAPHANE_NATIVE=ON ...
+option(DIAPHANE_NATIVE "Optimize for this computer's CPU" OFF)
+if(DIAPHANE_NATIVE)
+  if(MSVC)
+    add_compile_options(/arch:AVX2)
+  else()
+    add_compile_options(-march=native)
+  endif()
+endif()
+
 # Turn on lots of warnings. Warnings catch beginner mistakes early.
 function(diaphane_warnings target)
   if(MSVC)
