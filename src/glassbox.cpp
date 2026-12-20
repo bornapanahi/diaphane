@@ -231,6 +231,50 @@ void print_summary(std::ostream& out, const std::vector<StepRecord>& records) {
         << a.kv_bytes / (a.trace.pos + 1) << " bytes per token)\n";
 }
 
+void write_step_json(std::ostream& out, const Tokenizer& tok,
+                     const StepRecord& r) {
+    const StepTrace& t = r.trace;
+    out << "{\"pos\": " << t.pos << ", \"token\": " << t.token
+        << ", \"text\": " << json_string(tok.piece(t.token))
+        << ", \"next\": " << r.next << ", \"next_text\": "
+        << (r.next >= 0 ? json_string(tok.piece(r.next)) : "null")
+        << ", \"sampled\": " << (r.sampled ? "true" : "false")
+        << ", \"kv_cache_bytes\": " << r.kv_bytes;
+
+    out << ",\n \"top\": [";
+    for (std::size_t g = 0; g < r.top.size(); g++) {
+        out << (g ? ", " : "") << "{\"id\": " << r.top[g].id
+            << ", \"text\": " << json_string(tok.piece(r.top[g].id))
+            << ", \"prob\": " << num(r.top[g].prob) << "}";
+    }
+
+    out << "],\n \"ms\": {\"total\": " << num(t.total_ms)
+        << ", \"output\": " << num(t.output_ms) << ", \"attention\": [";
+    for (std::size_t l = 0; l < t.attention_ms.size(); l++) {
+        out << (l ? ", " : "") << num(t.attention_ms[l]);
+    }
+    out << "], \"ffn\": [";
+    for (std::size_t l = 0; l < t.ffn_ms.size(); l++) {
+        out << (l ? ", " : "") << num(t.ffn_ms[l]);
+    }
+
+    // attention[layer][head][position]
+    out << "]},\n \"attention\": [";
+    for (std::size_t l = 0; l < t.attention.size(); l++) {
+        out << (l ? ",\n  [" : "\n  [");
+        for (std::size_t h = 0; h < t.attention[l].size(); h++) {
+            out << (h ? ", [" : "[");
+            const auto& w = t.attention[l][h];
+            for (std::size_t s = 0; s < w.size(); s++) {
+                out << (s ? "," : "") << num(w[s]);
+            }
+            out << "]";
+        }
+        out << "]";
+    }
+    out << "]}";
+}
+
 void write_json(std::ostream& out, const Tokenizer& tok, const Config& c,
                 const std::vector<StepRecord>& records) {
     out << "{\n\"format\": \"diaphane-trace\",\n\"version\": 1,\n"
@@ -240,47 +284,8 @@ void write_json(std::ostream& out, const Tokenizer& tok, const Config& c,
         << ", \"max_seq_len\": " << c.max_seq_len << "},\n\"steps\": [\n";
 
     for (std::size_t i = 0; i < records.size(); i++) {
-        const StepRecord& r = records[i];
-        const StepTrace& t = r.trace;
-        out << "{\"pos\": " << t.pos << ", \"token\": " << t.token
-            << ", \"text\": " << json_string(tok.piece(t.token))
-            << ", \"next\": " << r.next << ", \"next_text\": "
-            << (r.next >= 0 ? json_string(tok.piece(r.next)) : "null")
-            << ", \"sampled\": " << (r.sampled ? "true" : "false")
-            << ", \"kv_cache_bytes\": " << r.kv_bytes;
-
-        out << ",\n \"top\": [";
-        for (std::size_t g = 0; g < r.top.size(); g++) {
-            out << (g ? ", " : "") << "{\"id\": " << r.top[g].id
-                << ", \"text\": " << json_string(tok.piece(r.top[g].id))
-                << ", \"prob\": " << num(r.top[g].prob) << "}";
-        }
-
-        out << "],\n \"ms\": {\"total\": " << num(t.total_ms)
-            << ", \"output\": " << num(t.output_ms) << ", \"attention\": [";
-        for (std::size_t l = 0; l < t.attention_ms.size(); l++) {
-            out << (l ? ", " : "") << num(t.attention_ms[l]);
-        }
-        out << "], \"ffn\": [";
-        for (std::size_t l = 0; l < t.ffn_ms.size(); l++) {
-            out << (l ? ", " : "") << num(t.ffn_ms[l]);
-        }
-
-        // attention[layer][head][position]
-        out << "]},\n \"attention\": [";
-        for (std::size_t l = 0; l < t.attention.size(); l++) {
-            out << (l ? ",\n  [" : "\n  [");
-            for (std::size_t h = 0; h < t.attention[l].size(); h++) {
-                out << (h ? ", [" : "[");
-                const auto& w = t.attention[l][h];
-                for (std::size_t s = 0; s < w.size(); s++) {
-                    out << (s ? "," : "") << num(w[s]);
-                }
-                out << "]";
-            }
-            out << "]";
-        }
-        out << "]}" << (i + 1 < records.size() ? "," : "") << "\n";
+        write_step_json(out, tok, records[i]);
+        out << (i + 1 < records.size() ? "," : "") << "\n";
     }
     out << "]\n}\n";
 }
