@@ -43,5 +43,20 @@ jobs:
           python tools/check_logits.py --exe build/diaphane
           --model models/stories15M.bin --tokenizer models/tokenizer.bin
           --hf nickypro/tinyllama-15M --sp models/tokenizer.model
-      - name: Generate a short story
-        run: build/diaphane -m models/stories15M.bin -t models/tokenizer.bin -n 60
+      # The Phase 2 check: the KV cache must not change the text at all.
+      - name: Greedy text is the same with and without the KV cache
+        run: |
+          M="-m models/stories15M.bin -t models/tokenizer.bin --temp 0 -n 120"
+          build/diaphane $M > cached.txt
+          build/diaphane $M --no-cache > uncached.txt
+          cat cached.txt
+          echo "without cache: $(tail -n 1 uncached.txt)"
+          diff <(head -n -2 cached.txt) <(head -n -2 uncached.txt)
+          echo "PASS: identical text"
+      - name: Sample a story (temperature 0.8, top-p 0.9)
+        run: build/diaphane -m models/stories15M.bin -t models/tokenizer.bin --seed 42
+      - name: Chat smoke test
+        run: >
+          printf 'Once upon a time\nThe dog was happy\n/quit\n' |
+          build/diaphane -m models/stories15M.bin -t models/tokenizer.bin
+          --chat -n 40 --seed 1

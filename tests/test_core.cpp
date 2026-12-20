@@ -2,14 +2,21 @@
 // worked out by hand. No model file needed. Run with `ctest`.
 
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <fstream>
 #include <iostream>
+#include <random>
 #include <string>
 #include <vector>
 
+#include "kv_cache.h"
+#include "model.h"
 #include "ops.h"
+#include "sampler.h"
 #include "tokenizer.h"
+#include "transformer.h"
 
 namespace {
 
@@ -120,6 +127,114 @@ void test_tokenizer() {
     check(tok.decode(base, 3 + 0x21) == "!", "decode byte token");
 }
 
+// A tiny model with made-up random weights. It talks nonsense, but the math
+// is the same as a real model, so it is perfect for comparing two code paths.
+diaphane::Model tiny_model() {
+    diaphane::Model m;
+    diaphane::Config& c = m.config;
+    c.dim = 8;
+    c.hidden_dim = 16;
+    c.n_layers = 2;
+    c.n_heads = 2;
+    c.n_kv_heads = 1;  // grouped-query attention: 2 query heads share 1 kv head
+    c.vocab_size = 10;
+    c.max_seq_len = 12;
+
+    std::mt19937 rng(42);
+    auto fill = [&rng](std::size_t n) {
+        std::vector<float> w(n);
+        for (float& x : w) x = static_cast<float>(rng() % 2001) / 1000.0f - 1.0f;
+        return w;
+    };
+    std::size_t d = c.dim, h = c.hidden_dim, kv = c.kv_dim();
+    m.token_embedding = fill(c.vocab_size * d);
+    for (int l = 0; l < c.n_layers; l++) {
+        diaphane::Layer L;
+        L.attn_norm = fill(d);
+        L.wq = fill(d * d);
+        L.wk = fill(kv * d);
+        L.wv = fill(kv * d);
+        L.wo = fill(d * d);
+        L.ffn_norm = fill(d);
+        L.w_gate = fill(h * d);
+        L.w_up = fill(h * d);
+        L.w_down = fill(d * h);
+        m.layers.push_back(L);
+    }
+    m.final_norm = fill(d);
+    m.lm_head = fill(c.vocab_size * d);
+    return m;
+}
+
+void test_kv_cache_matches_full_forward() {
+    diaphane::Model m = tiny_model();
+    std::vector<int> tokens = {1, 5, 3, 9, 0, 7, 7, 2, 4, 6, 8, 1};
+    auto full = diaphane::forward(m, tokens);  // slow, no cache
+
+    diaphane::KVCache cache(m.config);
+    float worst = 0.0f;
+    for (std::size_t t = 0; t < tokens.size(); t++) {
+        auto step = diaphane::forward_step(m, cache, tokens[t]);  // fast
+        for (int w = 0; w < m.config.vocab_size; w++) {
+            worst = std::fmax(worst, std::fabs(step[w] - full[t][w]));
+        }
+    }
+    check(worst < 1e-5f, "kv cache gives the same logits as full forward");
+    check(cache.pos == 12 && cache.full(), "kv cache counts positions");
+
+    bool threw = false;
+    try {
+        diaphane::forward_step(m, cache, 1);
+    } catch (const std::exception&) {
+        threw = true;
+    }
+    check(threw, "kv cache refuses to overflow");
+
+    // After clear(), the same tokens give the same logits again.
+    cache.clear();
+    auto again = diaphane::forward_step(m, cache, tokens[0]);
+    check(close(again[3], full[0][3]), "kv cache clear starts over");
+}
+
+void test_sampler() {
+    std::vector<float> logits = {1.0f, 3.0f, 2.0f, 0.5f};
+
+    // Temperature 0 is greedy: always the biggest.
+    diaphane::Sampler greedy(0.0f, 0.9f, 1);
+    check(greedy.sample(logits) == 1, "temperature 0 picks the top token");
+
+    // A tiny top-p keeps only the single most likely token.
+    diaphane::Sampler narrow(1.0f, 0.01f, 1);
+    bool always_top = true;
+    for (int i = 0; i < 100; i++) always_top &= narrow.sample(logits) == 1;
+    check(always_top, "tiny top-p keeps only the top token");
+
+    // With top-p 1 and temperature 1, picks follow softmax probabilities.
+    // softmax(1, 3, 2, 0.5) ~ (0.087, 0.644, 0.237, 0.032)
+    diaphane::Sampler fair(1.0f, 1.0f, 7);
+    std::vector<int> counts(4, 0);
+    const int n = 20000;
+    for (int i = 0; i < n; i++) counts[fair.sample(logits)]++;
+    check(std::fabs(counts[1] / static_cast<float>(n) - 0.644f) < 0.02f &&
+          std::fabs(counts[0] / static_cast<float>(n) - 0.087f) < 0.02f,
+          "sampling follows the probabilities");
+
+    // top-p 0.8 keeps tokens 1 and 2 (0.644 + 0.237 >= 0.8), never 0 or 3.
+    diaphane::Sampler nucleus(1.0f, 0.8f, 7);
+    bool only_nucleus = true;
+    for (int i = 0; i < 2000; i++) {
+        int t = nucleus.sample(logits);
+        only_nucleus &= (t == 1 || t == 2);
+    }
+    check(only_nucleus, "top-p cuts off the unlikely tokens");
+
+    // Same seed, same choices.
+    diaphane::Sampler a(0.8f, 0.9f, 123), b(0.8f, 0.9f, 123);
+    bool same = true;
+    for (int i = 0; i < 50; i++) same &= a.sample(logits) == b.sample(logits);
+    check(same, "same seed gives the same picks");
+}
+
 }  // namespace
 
 int main() {
@@ -129,6 +244,8 @@ int main() {
     test_silu();
     test_rope();
     test_tokenizer();
+    test_kv_cache_matches_full_forward();
+    test_sampler();
     if (failures == 0) std::cout << "all checks passed\n";
     return failures == 0 ? 0 : 1;
 }
