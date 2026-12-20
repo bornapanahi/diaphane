@@ -4,6 +4,7 @@
 
 #include <vector>
 
+#include "kv_cache.h"
 #include "model.h"
 
 namespace diaphane {
@@ -12,9 +13,15 @@ namespace diaphane {
 // (one score per vocabulary word) for EVERY position.
 // logits[t][w] = how strongly the model thinks word w comes after token t.
 //
-// Phase 1 keeps this simple: each call recomputes everything from the first
-// token. Phase 2 adds a KV cache so old tokens are not recomputed.
+// This is the slow, simple version: it recomputes everything from the first
+// token on every call. We keep it as a reference to check the fast one.
 std::vector<std::vector<float>> forward(const Model& model,
                                         const std::vector<int>& tokens);
+
+// The fast version: run ONE new token at position cache.pos.
+// Its key and value are added to the cache, the old ones are read from it,
+// and cache.pos goes up by one. Returns the logits for this token only.
+// Gives the same numbers as forward(), just without redoing old work.
+std::vector<float> forward_step(const Model& model, KVCache& cache, int token);
 
 }  // namespace diaphane

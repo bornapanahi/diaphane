@@ -9,9 +9,10 @@ growing, and how long each step takes.
 
 *Diaphane* means "transparent", from the Greek for "shows through".
 
-> **Status:** Phase 1 done. Diaphane runs a 15M-parameter story model on the
-> CPU, and every output score matches the Hugging Face reference to within
-> 0.00006. It is still slow (no KV cache yet, that is Phase 2).
+> **Status:** Phase 2 done. Diaphane runs a 15M-parameter story model on the
+> CPU, every output score matches the Hugging Face reference to within
+> 0.00007, it samples with temperature and top-p, keeps a KV cache, and you
+> can chat with it in the terminal.
 
 <!-- Screenshot of the see-through view goes here (Phase 3). -->
 <!-- Live browser demo link goes here (Phase 4). -->
@@ -28,7 +29,18 @@ Then run it (on Windows the program is `build\Release\diaphane.exe`):
 
 ```
 build/diaphane -m models/stories15M.bin -t models/tokenizer.bin -p "Once upon a time"
+build/diaphane -m models/stories15M.bin -t models/tokenizer.bin --chat
 ```
+
+Useful options:
+
+| Option | What it does |
+|--------|--------------|
+| `--temp 0.8` | temperature: lower = safer, higher = wilder, `0` = always the top word |
+| `--top-p 0.9` | only pick from the top words whose chances add up to 90% |
+| `--seed 42` | same seed, same story |
+| `-n 256` | most new tokens per answer |
+| `--chat` | type a line, the model continues it; `/reset` and `/quit` |
 
 New to C++ on Windows? See [docs/SETUP-WINDOWS.md](docs/SETUP-WINDOWS.md).
 
@@ -50,13 +62,25 @@ Each layer adds two things to every token's vector:
 
 Both start with RMSNorm, and almost all the work is matrix multiplication.
 
+**KV cache.** A token's key and value never change once computed, because
+tokens only look back. So Diaphane stores them, and each new token runs alone
+through the model instead of redoing the whole text. Greedy output is
+identical with and without the cache (CI checks this), and about 40 times
+faster: 88 tokens/s instead of 2 on a GitHub Actions CPU, for 120 tokens.
+
+**Sampling.** The model gives a score per word. Temperature reshapes the
+scores, softmax turns them into chances, top-p drops the unlikely tail, and a
+seeded random number picks one.
+
 | File | What it does |
 |------|--------------|
 | `src/ops.cpp` | matmul, RMSNorm, softmax, SiLU, RoPE |
 | `src/model.cpp` | loads the weights file |
 | `src/tokenizer.cpp` | text to token ids and back (BPE) |
 | `src/transformer.cpp` | the forward pass: attention + feed-forward |
-| `src/main.cpp` | command line and greedy generation |
+| `src/kv_cache.h` | stores keys and values of past tokens |
+| `src/sampler.cpp` | temperature and top-p sampling |
+| `src/main.cpp` | command line, generation and chat |
 | `tools/*.py` | export weights, check against Hugging Face |
 
 Written from scratch in C++17 with only the standard library. Python is used
@@ -65,7 +89,9 @@ only to export weights and to check results.
 ### Correctness check
 
 `tools/check_logits.py` runs the same tokens through Diaphane and the Hugging
-Face model and compares every logit. CI runs it on every pull request.
+Face model and compares every logit (computed through the KV cache). CI runs
+it on every pull request, and also checks that greedy text is the same with
+`--no-cache`.
 
 ## Benchmarks
 
@@ -75,7 +101,7 @@ Coming in Phase 4 (int8, multithreading, comparison with llama.cpp).
 
 - [x] **Phase 0:** toolchain, CMake build, repo skeleton
 - [x] **Phase 1:** CPU engine: weight export, tokenizer, forward pass, generation (logits match the reference)
-- [ ] **Phase 2:** sampling (temperature, top-p), KV cache, command-line chat
+- [x] **Phase 2:** sampling (temperature, top-p), KV cache, command-line chat
 - [ ] **Phase 3:** glass box: trace hooks, attention / probability / timing views
 - [ ] **Phase 4:** speed and demo: int8, threads, benchmarks, WebAssembly browser demo
 - [ ] **Phase 5:** stretch: train a tiny model and run it on Diaphane
