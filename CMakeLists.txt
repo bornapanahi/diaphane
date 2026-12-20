@@ -26,6 +26,7 @@ endfunction()
 # The engine itself, as a library, so the program and the tests share it.
 add_library(diaphane_core STATIC
   src/ops.cpp
+  src/quant.cpp
   src/model.cpp
   src/tokenizer.cpp
   src/transformer.cpp

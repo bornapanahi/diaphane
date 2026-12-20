@@ -1,6 +1,7 @@
 // test_core.cpp: small checks of the math and the tokenizer, with numbers
 // worked out by hand. No model file needed. Run with `ctest`.
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -130,11 +131,11 @@ void test_tokenizer() {
 
 // A tiny model with made-up random weights. It talks nonsense, but the math
 // is the same as a real model, so it is perfect for comparing two code paths.
-diaphane::Model tiny_model() {
+diaphane::Model tiny_model(int dim = 8, int hidden_dim = 16) {
     diaphane::Model m;
     diaphane::Config& c = m.config;
-    c.dim = 8;
-    c.hidden_dim = 16;
+    c.dim = dim;
+    c.hidden_dim = hidden_dim;
     c.n_layers = 2;
     c.n_heads = 2;
     c.n_kv_heads = 1;  // grouped-query attention: 2 query heads share 1 kv head
@@ -148,22 +149,24 @@ diaphane::Model tiny_model() {
         return w;
     };
     std::size_t d = c.dim, h = c.hidden_dim, kv = c.kv_dim();
+    int di = c.dim, hi = c.hidden_dim, kvi = c.kv_dim();
+    using diaphane::Linear;
     m.token_embedding = fill(c.vocab_size * d);
     for (int l = 0; l < c.n_layers; l++) {
         diaphane::Layer L;
         L.attn_norm = fill(d);
-        L.wq = fill(d * d);
-        L.wk = fill(kv * d);
-        L.wv = fill(kv * d);
-        L.wo = fill(d * d);
+        L.wq = Linear(fill(d * d), di, di);
+        L.wk = Linear(fill(kv * d), kvi, di);
+        L.wv = Linear(fill(kv * d), kvi, di);
+        L.wo = Linear(fill(d * d), di, di);
         L.ffn_norm = fill(d);
-        L.w_gate = fill(h * d);
-        L.w_up = fill(h * d);
-        L.w_down = fill(d * h);
+        L.w_gate = Linear(fill(h * d), hi, di);
+        L.w_up = Linear(fill(h * d), hi, di);
+        L.w_down = Linear(fill(d * h), di, hi);
         m.layers.push_back(L);
     }
     m.final_norm = fill(d);
-    m.lm_head = fill(c.vocab_size * d);
+    m.lm_head = Linear(fill(c.vocab_size * d), c.vocab_size, di);
     return m;
 }
 
@@ -299,6 +302,54 @@ void test_top_guesses() {
 
 }  // namespace
 
+void test_int8() {
+    // Rounding to int8 loses at most half a step (scale / 2) per number.
+    std::mt19937 rng(7);
+    std::vector<float> W(4 * 64);
+    for (float& w : W) w = static_cast<float>(rng() % 2001) / 1000.0f - 1.0f;
+    W[5] = 3.0f;  // one big number: its group gets a bigger scale
+    diaphane::QMatrix q = diaphane::quantize_matrix(W, 4, 64);
+    check(q.scale.size() == 8, "int8 keeps one scale per 32 numbers");
+    std::vector<float> back = diaphane::dequantize(q);
+    bool within = true;
+    for (std::size_t i = 0; i < W.size(); i++) {
+        float half_step = q.scale[i / diaphane::kGroupSize] / 2.0f + 1e-6f;
+        if (std::fabs(back[i] - W[i]) > half_step) within = false;
+    }
+    check(within, "int8 rounding error is at most half a step");
+    check(close(back[5], 3.0f), "int8 keeps the biggest number exactly");
+
+    // An int8 matmul gives almost the same answer as the float one.
+    std::vector<float> x(64);
+    for (float& v : x) v = static_cast<float>(rng() % 2001) / 1000.0f - 1.0f;
+    std::vector<float> exact(4), approx(4);
+    diaphane::matmul(exact.data(), x.data(), W.data(), 4, 64);
+    diaphane::Linear L(W, 4, 64);
+    L.q = diaphane::quantize_matrix(W, 4, 64);
+    L.w.clear();
+    diaphane::matmul(approx.data(), x.data(), L);
+    float worst = 0.0f;
+    for (int r = 0; r < 4; r++) worst = std::fmax(worst, std::fabs(exact[r] - approx[r]));
+    check(worst < 0.05f, "int8 matmul is close to float matmul");
+
+    // A whole (tiny) model: int8 picks the same top token as float.
+    diaphane::Model m = tiny_model(64, 128);
+    diaphane::Model mq = m;
+    diaphane::quantize_model(mq);
+    check(diaphane::weight_bytes(mq) * 2 < diaphane::weight_bytes(m),
+          "int8 model is much smaller");
+    diaphane::KVCache c1(m.config), c2(mq.config);
+    int same = 0;
+    for (int t : {1, 5, 3, 9, 0, 7}) {
+        auto a = diaphane::forward_step(m, c1, t);
+        auto b = diaphane::forward_step(mq, c2, t);
+        auto ia = std::max_element(a.begin(), a.end()) - a.begin();
+        auto ib = std::max_element(b.begin(), b.end()) - b.begin();
+        if (ia == ib) same++;
+    }
+    check(same >= 5, "int8 model picks the same top token as float");
+}
+
 int main() {
     test_matmul();
     test_rmsnorm();
@@ -310,6 +361,7 @@ int main() {
     test_sampler();
     test_trace();
     test_top_guesses();
+    test_int8();
     if (failures == 0) std::cout << "all checks passed\n";
     return failures == 0 ? 0 : 1;
 }

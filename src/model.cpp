@@ -80,20 +80,66 @@ Model load_model(const std::string& path) {
 
     m.token_embedding = read_floats(in, vocab * dim);
     m.layers.resize(c.n_layers);
+    int d = c.dim, h = c.hidden_dim, kv = c.kv_dim();
     for (Layer& l : m.layers) {
         l.attn_norm = read_floats(in, dim);
-        l.wq = read_floats(in, dim * dim);
-        l.wk = read_floats(in, kv_dim * dim);
-        l.wv = read_floats(in, kv_dim * dim);
-        l.wo = read_floats(in, dim * dim);
+        l.wq = Linear(read_floats(in, dim * dim), d, d);
+        l.wk = Linear(read_floats(in, kv_dim * dim), kv, d);
+        l.wv = Linear(read_floats(in, kv_dim * dim), kv, d);
+        l.wo = Linear(read_floats(in, dim * dim), d, d);
         l.ffn_norm = read_floats(in, dim);
-        l.w_gate = read_floats(in, hidden * dim);
-        l.w_up = read_floats(in, hidden * dim);
-        l.w_down = read_floats(in, dim * hidden);
+        l.w_gate = Linear(read_floats(in, hidden * dim), h, d);
+        l.w_up = Linear(read_floats(in, hidden * dim), h, d);
+        l.w_down = Linear(read_floats(in, dim * hidden), d, h);
     }
     m.final_norm = read_floats(in, dim);
-    m.lm_head = shared_head ? m.token_embedding : read_floats(in, vocab * dim);
+    m.lm_head = Linear(shared_head ? m.token_embedding
+                                   : read_floats(in, vocab * dim),
+                       c.vocab_size, d);
     return m;
+}
+
+}  // namespace diaphane
+
+namespace diaphane {
+
+namespace {
+
+void quantize_linear(Linear& L) {
+    if (L.is_int8()) return;
+    L.q = quantize_matrix(L.w, L.rows, L.cols);
+    // Give the float memory back: assigning an empty vector frees it.
+    L.w = std::vector<float>();
+}
+
+std::size_t linear_bytes(const Linear& L) {
+    return L.w.size() * sizeof(float) + L.q.q.size() +
+           L.q.scale.size() * sizeof(float);
+}
+
+}  // namespace
+
+void quantize_model(Model& model) {
+    for (Layer& l : model.layers) {
+        for (Linear* L : {&l.wq, &l.wk, &l.wv, &l.wo, &l.w_gate, &l.w_up,
+                          &l.w_down}) {
+            quantize_linear(*L);
+        }
+    }
+    quantize_linear(model.lm_head);
+}
+
+std::size_t weight_bytes(const Model& model) {
+    std::size_t floats = model.token_embedding.size() + model.final_norm.size();
+    std::size_t bytes = linear_bytes(model.lm_head);
+    for (const Layer& l : model.layers) {
+        floats += l.attn_norm.size() + l.ffn_norm.size();
+        for (const Linear* L : {&l.wq, &l.wk, &l.wv, &l.wo, &l.w_gate, &l.w_up,
+                                &l.w_down}) {
+            bytes += linear_bytes(*L);
+        }
+    }
+    return bytes + floats * sizeof(float);
 }
 
 }  // namespace diaphane

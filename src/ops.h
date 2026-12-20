@@ -7,6 +7,8 @@
 
 #include <cstddef>  // std::size_t
 
+#include "model.h"
+
 namespace diaphane {
 
 // out = W * x
@@ -14,6 +16,11 @@ namespace diaphane {
 // x has `cols` numbers, out gets `rows` numbers.
 // This one function does almost all of the work in the whole model.
 void matmul(float* out, const float* x, const float* W, int rows, int cols);
+
+// The same, for a Linear weight (model.h): float or int8, whichever it holds.
+// For int8, x is first rounded to int8 too, so the inner loop is all
+// whole numbers (see quant.h).
+void matmul(float* out, const float* x, const Linear& W);
 
 // RMSNorm: scale x so its "average size" is 1, then multiply each number
 // by a learned weight. Keeps numbers from growing or shrinking layer by layer.

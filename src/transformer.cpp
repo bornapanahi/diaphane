@@ -97,15 +97,15 @@ Matrix forward(const Model& model, const std::vector<int>& tokens) {
         for (int t = 0; t < T; t++) {
             rmsnorm(xb[t].data(), x[t].data(), L.attn_norm.data(), c.dim,
                     c.rms_eps);
-            matmul(q[t].data(), xb[t].data(), L.wq.data(), c.dim, c.dim);
-            matmul(k[t].data(), xb[t].data(), L.wk.data(), c.kv_dim(), c.dim);
-            matmul(v[t].data(), xb[t].data(), L.wv.data(), c.kv_dim(), c.dim);
+            matmul(q[t].data(), xb[t].data(), L.wq);
+            matmul(k[t].data(), xb[t].data(), L.wk);
+            matmul(v[t].data(), xb[t].data(), L.wv);
             rope(q[t].data(), c.n_heads, c.head_dim(), t, c.rope_theta);
             rope(k[t].data(), c.n_kv_heads, c.head_dim(), t, c.rope_theta);
         }
         attention(att, q, k, v, c);
         for (int t = 0; t < T; t++) {
-            matmul(tmp.data(), att[t].data(), L.wo.data(), c.dim, c.dim);
+            matmul(tmp.data(), att[t].data(), L.wo);
             for (int i = 0; i < c.dim; i++) x[t][i] += tmp[i];  // residual
         }
 
@@ -113,14 +113,11 @@ Matrix forward(const Model& model, const std::vector<int>& tokens) {
         for (int t = 0; t < T; t++) {
             rmsnorm(xb[t].data(), x[t].data(), L.ffn_norm.data(), c.dim,
                     c.rms_eps);
-            matmul(gate.data(), xb[t].data(), L.w_gate.data(), c.hidden_dim,
-                   c.dim);
-            matmul(up.data(), xb[t].data(), L.w_up.data(), c.hidden_dim,
-                   c.dim);
+            matmul(gate.data(), xb[t].data(), L.w_gate);
+            matmul(up.data(), xb[t].data(), L.w_up);
             // The gate decides how much of each "up" number gets through.
             for (int i = 0; i < c.hidden_dim; i++) gate[i] = silu(gate[i]) * up[i];
-            matmul(tmp.data(), gate.data(), L.w_down.data(), c.dim,
-                   c.hidden_dim);
+            matmul(tmp.data(), gate.data(), L.w_down);
             for (int i = 0; i < c.dim; i++) x[t][i] += tmp[i];  // residual
         }
     }
@@ -130,8 +127,7 @@ Matrix forward(const Model& model, const std::vector<int>& tokens) {
     for (int t = 0; t < T; t++) {
         rmsnorm(xb[t].data(), x[t].data(), model.final_norm.data(), c.dim,
                 c.rms_eps);
-        matmul(logits[t].data(), xb[t].data(), model.lm_head.data(),
-               c.vocab_size, c.dim);
+        matmul(logits[t].data(), xb[t].data(), model.lm_head);
     }
     return logits;
 }
@@ -178,9 +174,9 @@ std::vector<float> forward_step(const Model& model, KVCache& cache, int token,
 
         // ---- Attention block ----
         rmsnorm(xb.data(), x.data(), L.attn_norm.data(), c.dim, c.rms_eps);
-        matmul(q.data(), xb.data(), L.wq.data(), c.dim, c.dim);
-        matmul(k, xb.data(), L.wk.data(), c.kv_dim(), c.dim);
-        matmul(v, xb.data(), L.wv.data(), c.kv_dim(), c.dim);
+        matmul(q.data(), xb.data(), L.wq);
+        matmul(k, xb.data(), L.wk);
+        matmul(v, xb.data(), L.wv);
         rope(q.data(), c.n_heads, hd, pos, c.rope_theta);
         rope(k, c.n_kv_heads, hd, pos, c.rope_theta);
 
@@ -208,23 +204,23 @@ std::vector<float> forward_step(const Model& model, KVCache& cache, int token,
                 for (int i = 0; i < hd; i++) oh[i] += scores[s] * vh[i];
             }
         }
-        matmul(tmp.data(), att.data(), L.wo.data(), c.dim, c.dim);
+        matmul(tmp.data(), att.data(), L.wo);
         for (int i = 0; i < c.dim; i++) x[i] += tmp[i];  // residual
         if (trace) trace->attention_ms[l] = part.ms();
 
         // ---- Feed-forward block (SwiGLU) ----
         rmsnorm(xb.data(), x.data(), L.ffn_norm.data(), c.dim, c.rms_eps);
-        matmul(gate.data(), xb.data(), L.w_gate.data(), c.hidden_dim, c.dim);
-        matmul(up.data(), xb.data(), L.w_up.data(), c.hidden_dim, c.dim);
+        matmul(gate.data(), xb.data(), L.w_gate);
+        matmul(up.data(), xb.data(), L.w_up);
         for (int i = 0; i < c.hidden_dim; i++) gate[i] = silu(gate[i]) * up[i];
-        matmul(tmp.data(), gate.data(), L.w_down.data(), c.dim, c.hidden_dim);
+        matmul(tmp.data(), gate.data(), L.w_down);
         for (int i = 0; i < c.dim; i++) x[i] += tmp[i];  // residual
         if (trace) trace->ffn_ms[l] = part.ms();
     }
 
     rmsnorm(xb.data(), x.data(), model.final_norm.data(), c.dim, c.rms_eps);
     std::vector<float> logits(c.vocab_size);
-    matmul(logits.data(), xb.data(), model.lm_head.data(), c.vocab_size, c.dim);
+    matmul(logits.data(), xb.data(), model.lm_head);
     if (trace) {
         trace->output_ms = part.ms();
         trace->total_ms = total.ms();
