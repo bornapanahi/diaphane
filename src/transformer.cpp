@@ -13,6 +13,7 @@
 #include <stdexcept>
 
 #include "ops.h"
+#include "threads.h"
 
 namespace diaphane {
 
@@ -151,7 +152,6 @@ std::vector<float> forward_step(const Model& model, KVCache& cache, int token,
                              static_cast<std::ptrdiff_t>(token + 1) * c.dim);
     std::vector<float> xb(c.dim), q(c.dim), att(c.dim), tmp(c.dim);
     std::vector<float> gate(c.hidden_dim), up(c.hidden_dim);
-    std::vector<float> scores(pos + 1);
 
     // Glass box: get the trace ready. Skipped entirely when trace is null.
     Stopwatch total, part;
@@ -180,30 +180,35 @@ std::vector<float> forward_step(const Model& model, KVCache& cache, int token,
         rope(q.data(), c.n_heads, hd, pos, c.rope_theta);
         rope(k, c.n_kv_heads, hd, pos, c.rope_theta);
 
-        for (int h = 0; h < c.n_heads; h++) {
-            const float* qh = q.data() + h * hd;
-            int kv_h = h / group;
-            // Score against every key so far: positions 0..pos, all from
-            // the cache (the newest one was just written above).
-            for (int s = 0; s <= pos; s++) {
-                const float* kh = cache.key(l, s) + kv_h * hd;
-                float dot = 0.0f;
-                for (int i = 0; i < hd; i++) dot += qh[i] * kh[i];
-                scores[s] = dot * scale;
+        // Heads don't depend on each other, so threads split them up.
+        // Each thread gets its own `scores` list to write into.
+        parallel_for(c.n_heads, [&](int h_begin, int h_end) {
+            std::vector<float> scores(pos + 1);
+            for (int h = h_begin; h < h_end; h++) {
+                const float* qh = q.data() + h * hd;
+                int kv_h = h / group;
+                // Score against every key so far: positions 0..pos, all from
+                // the cache (the newest one was just written above).
+                for (int s = 0; s <= pos; s++) {
+                    const float* kh = cache.key(l, s) + kv_h * hd;
+                    float dot = 0.0f;
+                    for (int i = 0; i < hd; i++) dot += qh[i] * kh[i];
+                    scores[s] = dot * scale;
+                }
+                softmax(scores.data(), pos + 1);
+                // Glass box: save where this head looked.
+                if (trace) {
+                    trace->attention[l][h].assign(scores.begin(),
+                                                  scores.begin() + pos + 1);
+                }
+                float* oh = att.data() + h * hd;
+                for (int i = 0; i < hd; i++) oh[i] = 0.0f;
+                for (int s = 0; s <= pos; s++) {
+                    const float* vh = cache.value(l, s) + kv_h * hd;
+                    for (int i = 0; i < hd; i++) oh[i] += scores[s] * vh[i];
+                }
             }
-            softmax(scores.data(), pos + 1);
-            // Glass box: save where this head looked.
-            if (trace) {
-                trace->attention[l][h].assign(scores.begin(),
-                                              scores.begin() + pos + 1);
-            }
-            float* oh = att.data() + h * hd;
-            for (int i = 0; i < hd; i++) oh[i] = 0.0f;
-            for (int s = 0; s <= pos; s++) {
-                const float* vh = cache.value(l, s) + kv_h * hd;
-                for (int i = 0; i < hd; i++) oh[i] += scores[s] * vh[i];
-            }
-        }
+        });
         matmul(tmp.data(), att.data(), L.wo);
         for (int i = 0; i < c.dim; i++) x[i] += tmp[i];  // residual
         if (trace) trace->attention_ms[l] = part.ms();

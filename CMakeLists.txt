@@ -32,8 +32,12 @@ add_library(diaphane_core STATIC
   src/transformer.cpp
   src/sampler.cpp
   src/glassbox.cpp
+  src/threads.cpp
 )
 target_include_directories(diaphane_core PUBLIC src)
+# std::thread needs the system's thread library on Linux.
+find_package(Threads REQUIRED)
+target_link_libraries(diaphane_core PUBLIC Threads::Threads)
 diaphane_warnings(diaphane_core)
 
 # The command-line program.

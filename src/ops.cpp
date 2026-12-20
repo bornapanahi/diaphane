@@ -2,6 +2,8 @@
 
 #include "ops.h"
 
+#include "threads.h"
+
 #include <cmath>  // std::sqrt, std::exp, std::cos, std::sin, std::pow
 
 namespace diaphane {
@@ -19,15 +21,25 @@ void matmul(float* out, const float* x, const float* W, int rows, int cols) {
 }
 
 void matmul(float* out, const float* x, const Linear& W) {
+    // Every thread computes its own slice of rows [begin, end).
     if (!W.is_int8()) {
-        matmul(out, x, W.w.data(), W.rows, W.cols);
+        parallel_for(W.rows, [&](int begin, int end) {
+            matmul(out + begin, x, W.w.data() + static_cast<std::size_t>(begin) * W.cols,
+                   end - begin, W.cols);
+        });
         return;
     }
     // thread_local: each thread keeps its own scratch vector, reused on
     // every call, so we don't allocate memory again and again.
     thread_local QVector xq;
-    quantize(xq, x, W.cols);
-    matmul_q8(out, xq, W.q);
+    quantize(xq, x, W.cols);  // once, before the threads start
+    // Careful: inside the lambda, the name `xq` would mean each worker
+    // thread's OWN (empty) copy. So hand the workers a plain reference to
+    // the main thread's copy.
+    const QVector& xin = xq;
+    parallel_for(W.rows, [&](int begin, int end) {
+        matmul_q8(out, xin, W.q, begin, end);
+    });
 }
 
 void rmsnorm(float* out, const float* x, const float* weight, int size,

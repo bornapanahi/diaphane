@@ -25,6 +25,7 @@
 #include "kv_cache.h"
 #include "model.h"
 #include "sampler.h"
+#include "threads.h"
 #include "tokenizer.h"
 #include "transformer.h"
 
@@ -43,6 +44,7 @@ void print_usage() {
         "  --chat        chat in the terminal instead of one prompt\n"
         "  --no-cache    recompute every token each step (slow; for checks)\n"
         "  --int8        store the weights as int8: 4x smaller, faster\n"
+        "  --threads N   CPU threads to use (default: one per core)\n"
         "glass box (see inside while it runs):\n"
         "  --glass       for every new token, show the top guesses, where it\n"
         "                looked, the KV cache and the time; then a heatmap\n"
@@ -233,6 +235,7 @@ int main(int argc, char* argv[]) {
     bool chat = false;
     bool use_cache = true;
     bool int8 = false;
+    int threads = 0;  // 0 = one per core
     bool glass = false;
     int layer = 0;  // 1-based on the command line, 0 = the last layer
     int top_k = 5;
@@ -260,6 +263,8 @@ int main(int argc, char* argv[]) {
             seed = static_cast<std::uint32_t>(std::strtoul(argv[++i], nullptr, 10));
         } else if (arg == "--chat") {
             chat = true;
+        } else if (arg == "--threads" && has_value) {
+            threads = std::atoi(argv[++i]);
         } else if (arg == "--int8") {
             int8 = true;
         } else if (arg == "--no-cache") {
@@ -293,8 +298,10 @@ int main(int argc, char* argv[]) {
     try {
         diaphane::Model model = diaphane::load_model(model_path);
         if (int8) diaphane::quantize_model(model);
+        diaphane::set_thread_count(threads);
         std::cerr << "[weights: " << (int8 ? "int8" : "float32") << ", "
-                  << diaphane::weight_bytes(model) / 1e6 << " MB]\n";
+                  << diaphane::weight_bytes(model) / 1e6 << " MB | threads: "
+                  << diaphane::thread_count() << "]\n";
         diaphane::Tokenizer tok(tokenizer_path);
         diaphane::KVCache cache(model.config);
         diaphane::Sampler sampler(temperature, top_p, seed);
