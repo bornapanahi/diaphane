@@ -25,6 +25,7 @@
 #include "kv_cache.h"
 #include "model.h"
 #include "sampler.h"
+#include "threads.h"
 #include "tokenizer.h"
 #include "transformer.h"
 
@@ -43,6 +44,8 @@ void print_usage() {
         "  --chat        chat in the terminal instead of one prompt\n"
         "  --no-cache    recompute every token each step (slow; for checks)\n"
         "  --int8        store the weights as int8: 4x smaller, faster\n"
+        "  --threads N   CPU threads to use (default: one per core)\n"
+        "  --ignore-eos  always make -n tokens (for benchmarks)\n"
         "glass box (see inside while it runs):\n"
         "  --glass       for every new token, show the top guesses, where it\n"
         "                looked, the KV cache and the time; then a heatmap\n"
@@ -90,6 +93,7 @@ struct Engine {
     bool glass = false;  // print a card for every new token
     int layer = 0;       // which layer's attention the cards describe
     int top_k = 5;       // how many guesses to keep per step
+    bool ignore_eos = false;  // keep going after the end of a story
 };
 
 // Run new tokens through the model ("prefill") and return the logits after
@@ -133,7 +137,8 @@ int generate(Engine& e, std::vector<float> logits, int max_new) {
             }
         }
         // These small story models mark the end of a story with <s> or </s>.
-        if (next == e.tok.bos_id() || next == e.tok.eos_id()) break;
+        bool end = next == e.tok.bos_id() || next == e.tok.eos_id();
+        if (end && !e.ignore_eos) break;
         if (!e.glass) std::cout << e.tok.decode(e.ids.back(), next) << std::flush;
         made++;
         if (static_cast<int>(e.ids.size()) >= e.model.config.max_seq_len) {
@@ -233,6 +238,8 @@ int main(int argc, char* argv[]) {
     bool chat = false;
     bool use_cache = true;
     bool int8 = false;
+    int threads = 0;  // 0 = one per core
+    bool ignore_eos = false;
     bool glass = false;
     int layer = 0;  // 1-based on the command line, 0 = the last layer
     int top_k = 5;
@@ -260,6 +267,10 @@ int main(int argc, char* argv[]) {
             seed = static_cast<std::uint32_t>(std::strtoul(argv[++i], nullptr, 10));
         } else if (arg == "--chat") {
             chat = true;
+        } else if (arg == "--threads" && has_value) {
+            threads = std::atoi(argv[++i]);
+        } else if (arg == "--ignore-eos") {
+            ignore_eos = true;
         } else if (arg == "--int8") {
             int8 = true;
         } else if (arg == "--no-cache") {
@@ -293,12 +304,15 @@ int main(int argc, char* argv[]) {
     try {
         diaphane::Model model = diaphane::load_model(model_path);
         if (int8) diaphane::quantize_model(model);
+        diaphane::set_thread_count(threads);
         std::cerr << "[weights: " << (int8 ? "int8" : "float32") << ", "
-                  << diaphane::weight_bytes(model) / 1e6 << " MB]\n";
+                  << diaphane::weight_bytes(model) / 1e6 << " MB | threads: "
+                  << diaphane::thread_count() << "]\n";
         diaphane::Tokenizer tok(tokenizer_path);
         diaphane::KVCache cache(model.config);
         diaphane::Sampler sampler(temperature, top_p, seed);
         Engine engine{model, tok, cache, sampler, use_cache, {}};
+        engine.ignore_eos = ignore_eos;
 
         // Glass box: only make the list of records if someone asked for it.
         std::vector<diaphane::StepRecord> records;

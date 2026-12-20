@@ -62,9 +62,10 @@ std::vector<float> dequantize(const QMatrix& W) {
     return out;
 }
 
-void matmul_q8(float* out, const QVector& x, const QMatrix& W) {
+void matmul_q8(float* out, const QVector& x, const QMatrix& W,
+               int row_begin, int row_end) {
     const int groups = W.cols / kGroupSize;
-    for (int r = 0; r < W.rows; r++) {
+    for (int r = row_begin; r < row_end; r++) {
         const std::int8_t* wq = W.q.data() + static_cast<std::size_t>(r) * W.cols;
         const float* ws = W.scale.data() + static_cast<std::size_t>(r) * groups;
         float sum = 0.0f;

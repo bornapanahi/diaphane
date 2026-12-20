@@ -17,6 +17,7 @@
 #include "model.h"
 #include "ops.h"
 #include "sampler.h"
+#include "threads.h"
 #include "tokenizer.h"
 #include "transformer.h"
 
@@ -350,6 +351,39 @@ void test_int8() {
     check(same >= 5, "int8 model picks the same top token as float");
 }
 
+void test_threads() {
+    // Every index is handled exactly once, whatever the thread count.
+    for (int threads : {1, 3, 8}) {
+        diaphane::set_thread_count(threads);
+        std::vector<int> hits(1000, 0);
+        diaphane::parallel_for(1000, [&](int begin, int end) {
+            for (int i = begin; i < end; i++) hits[i]++;
+        });
+        bool once = true;
+        for (int h : hits) once = once && h == 1;
+        check(once, "parallel_for covers every index once");
+    }
+    // Threads change nothing about the answer: same logits, bit for bit.
+    diaphane::Model m = tiny_model(64, 128);
+    diaphane::Model mq = m;
+    diaphane::quantize_model(mq);
+    for (const diaphane::Model* model : {&m, &mq}) {
+        std::vector<std::vector<float>> runs;
+        for (int threads : {1, 4}) {
+            diaphane::set_thread_count(threads);
+            diaphane::KVCache cache(model->config);
+            std::vector<float> all;
+            for (int t : {1, 5, 3, 9}) {
+                auto l = diaphane::forward_step(*model, cache, t);
+                all.insert(all.end(), l.begin(), l.end());
+            }
+            runs.push_back(all);
+        }
+        check(runs[0] == runs[1], "threads give the same logits");
+    }
+    diaphane::set_thread_count(1);
+}
+
 int main() {
     test_matmul();
     test_rmsnorm();
@@ -362,6 +396,7 @@ int main() {
     test_trace();
     test_top_guesses();
     test_int8();
+    test_threads();
     if (failures == 0) std::cout << "all checks passed\n";
     return failures == 0 ? 0 : 1;
 }

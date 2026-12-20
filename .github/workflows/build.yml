@@ -93,12 +93,21 @@ jobs:
         run: >
           python tools/check_int8.py --exe build/diaphane
           --model models/stories15M.bin --tokenizer models/tokenizer.bin
-      - name: Speed, float32 vs int8
+      - name: Threads do not change the text
         run: |
           M="-m models/stories15M.bin -t models/tokenizer.bin --temp 0 -n 200"
-          echo "float32: $(build/diaphane $M 2>&1 | tail -n 1)"
-          echo "int8:    $(build/diaphane $M --int8 2>&1 | tail -n 1)"
-          build/diaphane $M --int8 2>&1 | head -n 3
+          for q in "" --int8; do
+            build/diaphane $M $q --threads 1 > one.txt
+            build/diaphane $M $q > many.txt
+            diff <(head -n -2 one.txt) <(head -n -2 many.txt)
+          done
+          echo "PASS: identical text with 1 thread and all threads"
+      - name: Speed, float32 vs int8, 1 thread vs all
+        run: |
+          M="-m models/stories15M.bin -t models/tokenizer.bin --temp 0 -n 200"
+          for q in "" --int8; do for t in 1 0; do
+            echo "${q:-float32} threads=$t: $(build/diaphane $M $q --threads $t 2>&1 | tail -n 1)"
+          done; done
       - uses: actions/upload-artifact@v4
         with:
           name: glass-box

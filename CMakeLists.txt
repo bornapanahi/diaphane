@@ -14,6 +14,18 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 
+# Optional: let the compiler use every instruction THIS computer's CPU has
+# (AVX2, AVX-512, ...). Faster, but the program may not run on an older
+# CPU. Off by default. Turn on with: cmake -DDIAPHANE_NATIVE=ON ...
+option(DIAPHANE_NATIVE "Optimize for this computer's CPU" OFF)
+if(DIAPHANE_NATIVE)
+  if(MSVC)
+    add_compile_options(/arch:AVX2)
+  else()
+    add_compile_options(-march=native)
+  endif()
+endif()
+
 # Turn on lots of warnings. Warnings catch beginner mistakes early.
 function(diaphane_warnings target)
   if(MSVC)
@@ -32,8 +44,12 @@ add_library(diaphane_core STATIC
   src/transformer.cpp
   src/sampler.cpp
   src/glassbox.cpp
+  src/threads.cpp
 )
 target_include_directories(diaphane_core PUBLIC src)
+# std::thread needs the system's thread library on Linux.
+find_package(Threads REQUIRED)
+target_link_libraries(diaphane_core PUBLIC Threads::Threads)
 diaphane_warnings(diaphane_core)
 
 # The command-line program.

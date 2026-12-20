@@ -48,6 +48,8 @@ std::vector<float> dequantize(const QMatrix& W);
 // out = W * x, where both W and x are int8.
 // Inside a group, 32 int8 * int8 products are added up as whole numbers
 // (exact, and fast), then multiplied by the two scales once.
-void matmul_q8(float* out, const QVector& x, const QMatrix& W);
+// Only rows [row_begin, row_end) are computed (so threads can share it).
+void matmul_q8(float* out, const QVector& x, const QMatrix& W,
+               int row_begin, int row_end);
 
 }  // namespace diaphane

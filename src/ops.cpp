@@ -2,6 +2,8 @@
 
 #include "ops.h"
 
+#include "threads.h"
+
 #include <cmath>  // std::sqrt, std::exp, std::cos, std::sin, std::pow
 
 namespace diaphane {
@@ -10,24 +12,40 @@ void matmul(float* out, const float* x, const float* W, int rows, int cols) {
     for (int r = 0; r < rows; r++) {
         // Row r of W starts at W + r * cols.
         const float* row = W + static_cast<std::size_t>(r) * cols;
-        float sum = 0.0f;
-        for (int c = 0; c < cols; c++) {
-            sum += row[c] * x[c];
+        // Speed trick: keep 8 separate sums instead of 1. The CPU can then
+        // do 8 multiply-adds at once (SIMD), because no sum has to wait for
+        // the one before it. At the end the 8 sums are added together.
+        float s[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+        int c = 0;
+        for (; c + 8 <= cols; c += 8) {
+            for (int j = 0; j < 8; j++) s[j] += row[c + j] * x[c + j];
         }
+        float sum = ((s[0] + s[1]) + (s[2] + s[3])) + ((s[4] + s[5]) + (s[6] + s[7]));
+        for (; c < cols; c++) sum += row[c] * x[c];  // leftovers
         out[r] = sum;
     }
 }
 
 void matmul(float* out, const float* x, const Linear& W) {
+    // Every thread computes its own slice of rows [begin, end).
     if (!W.is_int8()) {
-        matmul(out, x, W.w.data(), W.rows, W.cols);
+        parallel_for(W.rows, [&](int begin, int end) {
+            matmul(out + begin, x, W.w.data() + static_cast<std::size_t>(begin) * W.cols,
+                   end - begin, W.cols);
+        });
         return;
     }
     // thread_local: each thread keeps its own scratch vector, reused on
     // every call, so we don't allocate memory again and again.
     thread_local QVector xq;
-    quantize(xq, x, W.cols);
-    matmul_q8(out, xq, W.q);
+    quantize(xq, x, W.cols);  // once, before the threads start
+    // Careful: inside the lambda, the name `xq` would mean each worker
+    // thread's OWN (empty) copy. So hand the workers a plain reference to
+    // the main thread's copy.
+    const QVector& xin = xq;
+    parallel_for(W.rows, [&](int begin, int end) {
+        matmul_q8(out, xin, W.q, begin, end);
+    });
 }
 
 void rmsnorm(float* out, const float* x, const float* weight, int size,
