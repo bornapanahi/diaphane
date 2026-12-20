@@ -10,7 +10,8 @@ growing, and how long each step takes.
 *Diaphane* means "transparent", from the Greek for "shows through".
 
 > **Status:** Phase 1 done. Diaphane runs a 15M-parameter story model on the
-> CPU, and its outputs match the Hugging Face reference to about 6 decimals.
+> CPU, and every output score matches the Hugging Face reference to within
+> 0.00006. It is still slow (no KV cache yet, that is Phase 2).
 
 <!-- Screenshot of the see-through view goes here (Phase 3). -->
 <!-- Live browser demo link goes here (Phase 4). -->
