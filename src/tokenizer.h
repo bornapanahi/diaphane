@@ -23,6 +23,10 @@ public:
     // extra space at the start of a text).
     std::string decode(int previous, int id) const;
 
+    // The raw text piece of one id, exactly as stored (byte tokens stay as
+    // "<0x0A>" and so on). Used by the glass box to label tokens.
+    const std::string& piece(int id) const { return pieces_.at(id); }
+
     int vocab_size() const { return static_cast<int>(pieces_.size()); }
     int bos_id() const { return 1; }  // "<s>"  beginning of text
     int eos_id() const { return 2; }  // "</s>" end of text

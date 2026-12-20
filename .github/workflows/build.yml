@@ -60,3 +60,26 @@ jobs:
           printf 'Once upon a time\nThe dog was happy\n/quit\n' |
           build/diaphane -m models/stories15M.bin -t models/tokenizer.bin
           --chat -n 40 --seed 1
+      # The Phase 3 checks: the glass box.
+      - name: Tracing does not change the text
+        run: |
+          M="-m models/stories15M.bin -t models/tokenizer.bin --temp 0 -n 120"
+          build/diaphane $M > plain.txt
+          build/diaphane $M --trace trace.json > traced.txt
+          diff <(head -n -2 plain.txt) <(head -n -3 traced.txt)
+          echo "PASS: identical text"
+          echo "without trace: $(tail -n 1 plain.txt)"
+          echo "with trace:    $(tail -n 2 traced.txt | head -n 1)"
+      - name: The JSON trace is valid
+        run: python tools/check_trace.py trace.json
+      - name: Glass box view
+        run: >
+          build/diaphane -m models/stories15M.bin -t models/tokenizer.bin
+          -p "Lily and Ben went to the park. Lily" -n 12 --temp 0 --glass
+          | tee glass.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: glass-box
+          path: |
+            glass.txt
+            trace.json
