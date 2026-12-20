@@ -6,6 +6,7 @@
 
 #include "kv_cache.h"
 #include "model.h"
+#include "trace.h"
 
 namespace diaphane {
 
@@ -22,6 +23,10 @@ std::vector<std::vector<float>> forward(const Model& model,
 // Its key and value are added to the cache, the old ones are read from it,
 // and cache.pos goes up by one. Returns the logits for this token only.
 // Gives the same numbers as forward(), just without redoing old work.
-std::vector<float> forward_step(const Model& model, KVCache& cache, int token);
+//
+// If `trace` is not nullptr, the glass box data for this step (attention
+// weights and timings) is written into it. Leave it out for normal runs.
+std::vector<float> forward_step(const Model& model, KVCache& cache, int token,
+                                StepTrace* trace = nullptr);
 
 }  // namespace diaphane
