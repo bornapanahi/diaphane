@@ -5,15 +5,25 @@
 //   std::mutex               a lock: only one thread at a time holds it
 //   std::condition_variable  lets a thread sleep until another wakes it
 //
+//   std::atomic              a number that many threads can read and change
+//                            safely without a lock
+//
 // How one parallel_for works:
 //   1. The main thread writes down the job and bumps `job_id`, then wakes
 //      every worker.
 //   2. Each worker (and the main thread) does its own slice.
-//   3. Each worker says "done" by lowering `running`. The last one wakes the
-//      main thread, which was waiting for running == 0.
+//   3. Each worker says "done" by lowering `running`. The main thread waits
+//      until running == 0.
+//
+// Waking a sleeping thread takes the operating system several microseconds,
+// and one token can need a hundred parallel_for calls. So a worker that just
+// finished first "spins" for a short while: it keeps checking job_id in a
+// loop, and only goes to sleep if no new job shows up. The main thread
+// spins while it waits for the workers, too.
 
 #include "threads.h"
 
+#include <atomic>
 #include <condition_variable>
 #include <memory>
 #include <mutex>
@@ -36,7 +46,7 @@ public:
     ~ThreadPool() {
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            stop_ = true;
+            stop_.store(true);
         }
         wake_.notify_all();
         for (std::thread& t : workers_) t.join();  // wait for each to exit
@@ -53,14 +63,14 @@ public:
             std::lock_guard<std::mutex> lock(mutex_);
             work_ = &work;
             n_ = n;
-            running_ = n_threads_ - 1;
-            job_id_++;
+            running_.store(n_threads_ - 1);
+            job_id_.fetch_add(1);  // spinning workers see this at once
         }
-        wake_.notify_all();
-        do_slice(0);  // the main thread does slice 0 itself
-        std::unique_lock<std::mutex> lock(mutex_);
-        done_.wait(lock, [this] { return running_ == 0; });
-        work_ = nullptr;
+        wake_.notify_all();        // sleeping workers need a nudge
+        do_slice(0);               // the main thread does slice 0 itself
+        while (running_.load() != 0) {
+            std::this_thread::yield();  // let the workers finish
+        }
     }
 
 private:
@@ -74,32 +84,37 @@ private:
     void worker_loop(int i) {
         long long seen = 0;  // the last job this worker did
         while (true) {
-            {
+            // Spin a little: check for a new job without sleeping.
+            int spins = 0;
+            while (job_id_.load() == seen && !stop_.load() && spins < 20000) {
+                spins++;
+            }
+            if (job_id_.load() == seen && !stop_.load()) {
+                // Nothing came: sleep until there is a new job or a stop.
                 std::unique_lock<std::mutex> lock(mutex_);
-                // Sleep until there is a new job, or we are told to stop.
-                wake_.wait(lock, [&] { return stop_ || job_id_ != seen; });
-                if (stop_) return;
-                seen = job_id_;
+                wake_.wait(lock, [&] { return stop_.load() || job_id_.load() != seen; });
+            }
+            if (stop_.load()) return;
+            {
+                // Taking the lock once makes sure we see work_ and n_ as
+                // the main thread wrote them.
+                std::lock_guard<std::mutex> lock(mutex_);
+                seen = job_id_.load();
             }
             do_slice(i);
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                running_--;
-                if (running_ == 0) done_.notify_one();
-            }
+            running_.fetch_sub(1);
         }
     }
 
     int n_threads_;
     std::vector<std::thread> workers_;
-    std::mutex mutex_;                  // guards everything below
+    std::mutex mutex_;                  // guards work_ and n_
     std::condition_variable wake_;      // workers wait here for a job
-    std::condition_variable done_;      // the main thread waits here
     const std::function<void(int, int)>* work_ = nullptr;
     int n_ = 0;
-    int running_ = 0;                   // workers still busy with this job
-    long long job_id_ = 0;              // goes up by one per job
-    bool stop_ = false;
+    std::atomic<int> running_{0};       // workers still busy with this job
+    std::atomic<long long> job_id_{0};  // goes up by one per job
+    std::atomic<bool> stop_{false};
 };
 
 std::unique_ptr<ThreadPool>& pool() {
